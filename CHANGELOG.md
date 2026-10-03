@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-10-03
+
+- App icon: a day-to-a-page calendar sheet whose last line is a sound wave
+  turning into text. It is drawn in code by `icon/make-icon.swift`, and
+  `make icon` regenerates `Resources/AppIcon.icns` and `docs/icon.png`.
+- The README shows the icon.
+
 ## 0.3.0 — 2026-09-17
 
 - Intel Mac support. `make build` now produces a universal app: Apple Silicon

@@ -12,6 +12,9 @@ xcuserdata/
 models/
 *.download
 
+# Icon working files; Resources/AppIcon.icns and docs/icon.png are committed
+icon/out/
+
 # Local logs and editor/OS noise
 .build-log
 .test-log

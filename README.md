@@ -4,6 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20Apple%20Silicon%20%26%20Intel-lightgrey)
 
+<img src="docs/icon.png" width="128" align="right" alt="DayScribe icon">
+
 A tiny, native macOS menu bar utility for capturing voice notes into a daily Markdown file, transcribed entirely on your Mac.
 
 **Control + Option + N → speak → Control + Option + N → note appended to today's Markdown.**
@@ -50,10 +52,11 @@ The model is not part of this repository. It is fetched from the [ggerganov/whis
 | `make smoke` | Transcribe whisper.cpp's bundled sample with the built app. |
 | `make package` | Build and zip the app for another Mac. |
 | `make release` | Build, sign with Developer ID, notarize, and make `dist/DayScribe.dmg`. See [RELEASING.md](RELEASING.md). |
+| `make icon` | Redraw the app icon from `icon/make-icon.swift` into `Resources/AppIcon.icns` and `docs/icon.png`. |
 | `make clean` | Remove build output but keep downloads. |
 | `make distclean` | Remove build output and all downloads. |
 
-Each target wraps a script in `scripts/`; you can call those directly instead.
+Each target except `make icon` wraps a script in `scripts/`; you can call those directly instead.
 
 The resulting `dist/DayScribe.app` is self-contained and includes the model. You can move it to `~/Applications` or `/Applications`. Choose one location before granting microphone permission. `make build` is ad-hoc signed for local use; set `DAYSCRIBE_SIGNING_IDENTITY` to sign with a certificate instead. Ad-hoc rebuilds may require granting microphone permission again. Published downloads are made with `make release`, which signs with Laldinsoft's Developer ID and notarizes the app and disk image.
 
