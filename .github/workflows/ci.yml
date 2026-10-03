@@ -18,9 +18,9 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache whisper.cpp source and static libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .vendor
@@ -47,16 +47,16 @@ jobs:
             arch: host
             expect: x86_64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache whisper.cpp source and static libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .vendor
             .build/native
           key: whisper-build-${{ matrix.runner }}-${{ hashFiles('scripts/bootstrap.sh', 'scripts/lib.sh') }}
       - name: Cache Whisper model
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: models
           key: model-${{ hashFiles('scripts/fetch-model.sh') }}
