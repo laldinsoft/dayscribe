@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        runner: [macos-26, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Cache whisper.cpp source and static libraries
@@ -39,11 +39,11 @@ jobs:
       matrix:
         include:
           - name: Build universal app and smoke test
-            runner: macos-15
+            runner: macos-26
             arch: universal
             expect: arm64 x86_64
           - name: Build Intel app and smoke test
-            runner: macos-15-intel
+            runner: macos-26-intel
             arch: host
             expect: x86_64
     steps:
@@ -71,3 +71,7 @@ jobs:
           done
       - name: Transcribe the bundled sample
         run: ./scripts/smoke-test.sh
+      - name: Transcribe it twice more (timing A/B)
+        run: |
+          ./scripts/smoke-test.sh
+          ./scripts/smoke-test.sh
