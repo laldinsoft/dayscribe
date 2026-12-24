@@ -73,3 +73,7 @@ jobs:
           done
       - name: Transcribe the bundled sample
         run: ./scripts/smoke-test.sh
+      - name: Transcribe it twice more (timing A/B)
+        run: |
+          ./scripts/smoke-test.sh
+          ./scripts/smoke-test.sh
