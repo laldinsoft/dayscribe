@@ -36,10 +36,10 @@ final class RecordingManager: InstallGate {
 
     /// Nothing recording, transcribing or writing, the model loaded, and no recording
     /// waiting in `Pending/`. A recording that couldn't be moved out of `Pending/` keeps
-    /// DayScribe busy until it is dealt with; an unreadable folder counts as busy too.
+    /// DayScribe busy until it is dealt with; a folder that can't be looked up counts as busy too.
     var isIdle: Bool {
         guard [.idle, .error].contains(state) else { return false }
-        return (try? store.pendingRecordings().isEmpty) ?? false
+        return !store.mayHavePending()
     }
 
     var idleFor: TimeInterval { isIdle ? ProcessInfo.processInfo.systemUptime - lastChange : 0 }

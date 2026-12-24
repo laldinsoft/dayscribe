@@ -51,6 +51,7 @@ struct UpdateInstaller: Sendable {
         case translocated
         case notWritable(String)
         case notEnoughSpace(needed: Int64, folder: String)
+        case spaceUnknown(String)
         case meteredNetwork
         case download(String)
         case tooLarge(String)
@@ -78,6 +79,8 @@ struct UpdateInstaller: Sendable {
             case .notWritable(let folder): return "DayScribe can't replace itself in \(folder): you don't have permission to change that folder."
             case .notEnoughSpace(let needed, let folder):
                 return "There isn't enough free space for the update: it needs about \(UpdateSpace.format(needed)) more on the disk holding \(folder), so that \(UpdateSpace.format(UpdateSpace.headroom)) stays free for your notes and recordings. Free some space and try again."
+            case .spaceUnknown(let folder):
+                return "DayScribe couldn't tell how much free space there is on the disk holding \(folder), so the update wasn't installed: it needs room for itself with \(UpdateSpace.format(UpdateSpace.headroom)) to spare for your notes and recordings."
             case .meteredNetwork:
                 return "DayScribe doesn't download updates by itself on a metered or Low Data Mode connection. It will try again on another connection, or choose Check for Updates… to download now."
             case .download(let why): return "The download failed: \(why)"
@@ -247,12 +250,16 @@ struct UpdateInstaller: Sendable {
     }
 
     /// Refuses before downloading when the image and the unpacked app wouldn't both fit
-    /// with `UpdateSpace.headroom` to spare.
+    /// with `UpdateSpace.headroom` to spare. Free space that can't be read counts as not enough.
     func checkSpace(imageBytes: Int64, installed: URL) throws {
         let target = installed.deletingLastPathComponent()
-        guard let downloadFree = freeSpace(downloadFolder) else { return }
+        guard let downloadFree = freeSpace(downloadFolder) else { throw Failure.spaceUnknown(downloadFolder.path) }
         let same = Self.sameVolume(downloadFolder, target)
-        let appFree: Int64? = same ? nil : (freeSpace(target) ?? Int64.max)
+        var appFree: Int64?
+        if !same {
+            guard let free = freeSpace(target) else { throw Failure.spaceUnknown(target.path) }
+            appFree = free
+        }
         let short = UpdateSpace.shortfall(imageBytes: imageBytes, downloadFree: downloadFree, appFree: appFree)
         if short > 0 { throw Failure.notEnoughSpace(needed: short, folder: same ? downloadFolder.path : target.path) }
     }
@@ -306,10 +313,9 @@ struct UpdateInstaller: Sendable {
         guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir), isDir.boolValue else {
             throw Failure.noAppInDiskImage
         }
-        if let free = freeSpace(folder) {
-            let needed = Self.size(of: source) + UpdateSpace.headroom
-            if free < needed { throw Failure.notEnoughSpace(needed: needed - free, folder: folder.path) }
-        }
+        guard let free = freeSpace(folder) else { throw Failure.spaceUnknown(folder.path) }
+        let needed = Self.size(of: source) + UpdateSpace.headroom
+        if free < needed { throw Failure.notEnoughSpace(needed: needed - free, folder: folder.path) }
         let copy = folder.appendingPathComponent(Self.appName)
         try? FileManager.default.removeItem(at: copy)
         let ditto = Self.run("/usr/bin/ditto", [source.path, copy.path])

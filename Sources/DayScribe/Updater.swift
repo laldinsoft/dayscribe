@@ -106,6 +106,8 @@ final class Updater {
     private(set) var waitingForNetwork = false
     /// The version swapped in on disk. Once set, nothing else is checked or exchanged.
     private(set) var installed: AppVersion?
+    /// DayScribe is quitting: nothing new starts, and results that arrive late are refused.
+    private(set) var shuttingDown = false
     /// Where the copy an update replaced was left, when the Trash refused it. Kept across the
     /// restart, and shown until nothing is at that path any more.
     private(set) var leftover: String? { didSet { defaults.set(leftover, forKey: Self.leftoverKey) } }
@@ -228,9 +230,9 @@ final class Updater {
     /// in on stale information; then a waiting copy goes in if it may. A download held back by
     /// the connection starts again with a fresh check once the connection allows.
     func tick() async {
-        guard !busy, installed == nil else { return }
+        guard !busy, installed == nil, !shuttingDown else { return }
         if checkIsDue { await check(userInitiated: false) }
-        guard !busy, installed == nil else { return }
+        guard !busy, installed == nil, !shuttingDown else { return }
         if staged != nil {
             await commitIfAllowed(click: false)
         } else if waitingForNetwork, !network.isMeteredOrLowData, autoInstall() {
@@ -247,7 +249,7 @@ final class Updater {
     /// The recording manager changed state. A held click goes in as soon as the note in
     /// hand is saved, rather than at the next minute.
     func gateChanged() {
-        guard let s = staged, approval == s.version, confirmed, !busy, installed == nil, gate.isIdle else { return }
+        guard let s = staged, approval == s.version, confirmed, !busy, installed == nil, !shuttingDown, gate.isIdle else { return }
         Task { await commitIfAllowed(click: false) }
     }
 
@@ -276,6 +278,7 @@ final class Updater {
             if userInitiated { informRestart(installed) }
             return
         }
+        guard !shuttingDown else { return }
         guard !busy else {
             if userInitiated {
                 if case .downloading = state {
@@ -304,6 +307,7 @@ final class Updater {
             return
         }
         busy = false
+        guard !shuttingDown else { return }  // the answer came after quitting began
         // A download held back by the connection was for an earlier answer; this one decides.
         waitingForNetwork = false
 
@@ -316,6 +320,7 @@ final class Updater {
             }
             // Superseded or withdrawn: the waiting copy is ours to remove, and any go-ahead was for it.
             await dropStaged()
+            guard !shuttingDown else { return }
         }
 
         if let current, release.version > current {
@@ -338,10 +343,16 @@ final class Updater {
         }
     }
 
+    /// Forgets the waiting copy and any go-ahead for it at once, on the main actor, and only
+    /// then removes its files. `busy` is held meanwhile, so nothing else starts.
     private func dropStaged() async {
-        if let staged { await backend.discard(staged, committed: false) }
+        guard let s = staged else { return }
         staged = nil
         approval = nil
+        let wasBusy = busy
+        busy = true
+        await backend.discard(s, committed: false)
+        busy = wasBusy
     }
 
     // MARK: Install
@@ -351,7 +362,7 @@ final class Updater {
     /// instead, so a click never installs a version the user didn't see.
     func installPending(shown: AppVersion? = nil) async {
         if let installed { informRestart(installed); return }
-        guard !busy else { return }
+        guard !busy, !shuttingDown else { return }
         let offered = staged?.version ?? pending?.version
         if let shown, shown != offered {
             guard let release = pending, release.version == offered, offer(release) else { return }
@@ -364,7 +375,7 @@ final class Updater {
     /// Downloads, verifies and stages `release`, then commits it if allowed. `click` is the
     /// user's own Install.
     func install(_ release: ReleaseInfo, click: Bool) async {
-        guard !busy, staged == nil, installed == nil else { return }
+        guard !busy, staged == nil, installed == nil, !shuttingDown else { return }
         if !click, network.isMeteredOrLowData {
             waitingForNetwork = true
             state = .available(release.version)
@@ -386,6 +397,12 @@ final class Updater {
             preparing = task
             s = try await task.value
             preparing = nil
+            if task.isCancelled || shuttingDown {
+                // Cancel (or quitting) came after the download's last look at it: the copy is
+                // thrown away, never staged, and no approval is kept.
+                await backend.discard(s, committed: false)
+                throw CancellationError()
+            }
         } catch {
             preparing = nil
             busy = false
@@ -444,7 +461,7 @@ final class Updater {
     /// If the final go-ahead refuses, the verified update stays staged for later. A click
     /// that is refused counts as the user's go-ahead for later, for this version.
     func commitIfAllowed(click: Bool) async {
-        guard let s = staged, !busy, installed == nil else { return }
+        guard let s = staged, !busy, installed == nil, !shuttingDown else { return }
         if click {
             approval = s.version
             declines[s.version.description] = nil
@@ -469,7 +486,7 @@ final class Updater {
             fail(error, userInitiated: asked)
             return
         }
-        guard staged == s else { busy = false; return }  // discarded meanwhile (quitting, superseded)
+        guard staged == s, !shuttingDown else { busy = false; return }  // dropped meanwhile (quitting, superseded)
         if !click, checkIsDue {
             // The check fell due while this copy was being verified: check first, install after.
             busy = false
@@ -528,19 +545,25 @@ final class Updater {
 
     /// At quit: stops a download (its files are removed) and removes a staged update
     /// that never went in. A downloaded update is not kept between launches.
+    /// From the first line, nothing new starts and late results are refused; the staged copy
+    /// and its approval are forgotten before any file is touched, so a verification that
+    /// returns meanwhile finds nothing to swap.
     func shutdown() async {
+        shuttingDown = true
         timer?.invalidate()
+        let s = staged
+        staged = nil
+        approval = nil
         if let preparing {
             preparing.cancel()
             _ = await preparing.result
         }
-        await discardStaged()
+        if let s { await backend.discard(s, committed: false) }
     }
 
-    /// Removes a staged update that never went in.
+    /// Removes a staged update that never went in: forgotten first, then its files.
     func discardStaged() async {
-        if let staged { await backend.discard(staged, committed: false) }
-        staged = nil
+        await dropStaged()
     }
 
     // MARK: Relaunch
