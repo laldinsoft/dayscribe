@@ -1,54 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-24
 
-- DayScribe updates itself. It checks this repository's GitHub releases at
-  launch and once a day, and **Check for Updates…** in the menu checks at
-  once. A new version (about 430 MB, with the speech model inside) goes in only
-  if it matches the release's checksum and is signed by Laldinsoft, notarized
-  by Apple, accepted by Gatekeeper and has DayScribe's bundle id. It then
-  replaces the app in one step, wherever it is kept, and reopens.
-- The previous version (about 500 MB) goes to the Trash, never deleted. If the
-  Trash refuses it, the Updates submenu says where it was left. Only the copy
-  that is running is replaced: if it was moved, replaced or updated by hand
-  since launch, nothing is installed.
-- If the daily check is due when a waiting version would go in by itself, the
-  check runs first, and a version withdrawn or replaced by then doesn't go in;
-  one withdrawn since the last check can still go in until the next. After a
-  failed check a waiting version waits for one that succeeds, retried hourly.
-  Choosing Install downloads and installs even with automatic checking off. Not Now holds a version
-  back for a day, across restarts; Install X.Y.Z in the menu installs exactly
-  that version; after one update, nothing more is installed until DayScribe
-  reopens.
-- Never while a note is in hand: nothing is replaced while recording,
-  transcribing or writing a note, or while a recording waits in `Pending/`.
-  New recordings are held off from the moment the swap is decided until the
-  relaunch. Automatic installs also wait for five idle minutes.
-- The download is streamed to disk, needs room for itself and the new app with
-  1 GB to spare, and is removed if it fails, is refused or is cancelled.
-  Automatic downloads skip metered and Low Data Mode connections. A download
-  you start shows its progress, with Cancel.
-- The menu's **Updates** submenu turns off automatic checking or automatic
-  installing. The app's only preferences are these two switches, the time of
-  the last check, versions declined with Not Now in the last day, and where a
-  previous version was left if the Trash refused it.
-- Transcription is still entirely local, and DayScribe sends no audio or notes
-  (a notes folder in a synced Documents folder syncs through that service).
-  The README, `SECURITY.md` and `CONTRIBUTING.md` now say what goes online
-  (update checks and downloads only), what doesn't, and how to turn it off.
-  Copies of 0.4.0 and earlier have no updater: install the next release by
-  hand once.
-- whisper.cpp 1.9.4 → 1.9.6 (its ggml 0.23.0 → 1.0.0), for its fixes. The
-  sample transcribes to the same text. No speed change is claimed: one Apple
-  Silicon Mac showed none, and the CI timings were inconclusive, especially on
-  Intel. The `small.en` model is unchanged.
-- `scripts/bootstrap.sh` replaces the extracted whisper.cpp source and rebuilds
-  the engine from scratch when the pinned version changes. It used to keep
-  building the old source, or mix old and new objects.
-- Swift 6 language mode (tools version 6.0).
-- CI and releases run on GitHub's macOS 26 images (Apple Silicon and Intel).
-  The macOS 15 images retire in November 2027. The app still supports macOS 14
-  on both.
+**Install this version by hand, once:** download `DayScribe.dmg` below and
+replace DayScribe in Applications. Earlier versions can't update themselves;
+from this one on, DayScribe does.
+
+- **DayScribe updates itself.** It looks for a new version at launch and once a
+  day, or at once with **Check for Updates…** in the menu. A new version (about
+  430 MB, because the speech model is inside) goes in only if it matches the
+  release's checksum and is signed by Laldinsoft and notarized by Apple. It
+  replaces the app in one step, wherever you keep it, and reopens.
+- **Never during a note.** Nothing is replaced while you are recording, while a
+  note is being transcribed or written, or while a recording is waiting in
+  DayScribe's Pending folder. An automatic install also waits until DayScribe
+  has been idle for five minutes.
+- **The previous version goes to the Trash**, never deleted. It is about 500 MB
+  and stays there until you empty the Trash.
+- **You choose.** The **Updates** submenu turns off automatic checking, or only
+  automatic installing. **Not Now** holds a version back for a day. Choosing
+  **Install** downloads it even with automatic checking off. A download you
+  start shows its progress and can be cancelled. Automatic downloads skip
+  metered and Low Data Mode connections. An update needs room for the download
+  and the new app, with 1 GB to spare.
+- **Still private.** Transcription stays on your Mac and DayScribe sends no
+  audio or notes. Only update checks and downloads go online; the README says
+  what they send and how to turn them off. If your Documents folder syncs
+  through iCloud Drive or another service, your notes folder syncs with it.
+- whisper.cpp, the speech engine, is updated to 1.9.6 for its fixes.
+
+Behind the scenes: Swift 6, builds on GitHub's macOS 26 images, and the build
+script now rebuilds whisper.cpp from scratch when its version changes.
 
 ## 0.4.0 — 2026-10-03
 

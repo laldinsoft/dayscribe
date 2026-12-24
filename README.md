@@ -40,7 +40,7 @@ DayScribe reads the latest release once a day. If that daily check is due when a
 
 What goes online is only the update check and the download: HTTPS requests to `api.github.com` and GitHub's download servers. They carry DayScribe's version number in the User-Agent header and nothing about you, your notes or your recordings, so GitHub sees what it sees in any ordinary web request, such as your IP address. Transcription stays on your Mac. With **Updates ▸ Check Automatically** turned off, DayScribe goes online only when you choose **Check for Updates…** or **Install X.Y.Z and Relaunch**; choosing Install downloads the new version even with automatic checking off.
 
-Version 0.4.0 and earlier have no updater. Install the first version that has one by hand, once: download it from the link above and replace the app in Applications. After that it updates itself. A copy you built yourself also updates to the published release, but because its signature changes, macOS asks for microphone permission again.
+Version 0.4.0 and earlier have no updater. Install 0.5.0 or later by hand, once: download it from the link above and replace the app in Applications. After that it updates itself. A copy you built yourself also updates to the published release, but because its signature changes, macOS asks for microphone permission again.
 
 ## Build from source
 
