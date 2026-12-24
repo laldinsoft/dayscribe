@@ -284,7 +284,7 @@ final class Updater {
                 if case .downloading = state {
                     showsProgress = true   // show the download already running
                 } else {
-                    prompts.inform("An update check or install is already running.", "Try again in a moment.")
+                    inform("An update check or install is already running.", "Try again in a moment.")
                 }
             }
             return
@@ -303,7 +303,7 @@ final class Updater {
             confirmed = false
             waitingForNetwork = false
             state = .failed(error.localizedDescription)
-            if userInitiated { prompts.inform("Couldn't check for updates.", error.localizedDescription) }
+            if userInitiated { inform("Couldn't check for updates.", error.localizedDescription) }
             return
         }
         busy = false
@@ -337,7 +337,7 @@ final class Updater {
             approval = nil
             state = .upToDate
             if userInitiated {
-                prompts.inform("DayScribe is up to date.",
+                inform("DayScribe is up to date.",
                                "You have \(current?.description ?? "this version"), and there is no newer release.")
             }
         }
@@ -397,10 +397,15 @@ final class Updater {
             preparing = task
             s = try await task.value
             preparing = nil
-            if task.isCancelled || shuttingDown {
-                // Cancel (or quitting) came after the download's last look at it: the copy is
-                // thrown away, never staged, and no approval is kept.
-                await backend.discard(s, committed: false)
+            // Quitting came after the download's last look at it: `shutdown` removes the copy.
+            if shuttingDown { throw CancellationError() }
+            if task.isCancelled {
+                // Cancel came after the download's last look at it: the copy is thrown away,
+                // never staged, and no approval is kept. Quitting meanwhile waits for this.
+                let cleanup = Task { @MainActor in _ = await backend.discard(s, committed: false) }
+                lateCleanup = cleanup
+                await cleanup.value
+                lateCleanup = nil
                 throw CancellationError()
             }
         } catch {
@@ -469,7 +474,7 @@ final class Updater {
         guard allowed(s, fresh: click) else {
             state = .ready(s.version)
             if click {
-                prompts.inform("DayScribe \(s.version) will install once the current note is saved.",
+                inform("DayScribe \(s.version) will install once the current note is saved.",
                                "Nothing is replaced while a note is being recorded, transcribed or written. DayScribe reopens by itself afterwards.")
             }
             return
@@ -530,7 +535,7 @@ final class Updater {
 
     private func informRestart(_ version: AppVersion, _ error: Error? = nil) {
         let why = error.map { " (\($0.localizedDescription))" } ?? ""
-        prompts.inform("DayScribe \(version) is installed.",
+        inform("DayScribe \(version) is installed.",
                        "DayScribe couldn't reopen itself: quit it from the menu and open it again to use the new version.\(why)")
     }
 
@@ -540,7 +545,13 @@ final class Updater {
         // An install that can't happen stops trying until the next check.
         pending = nil
         approval = nil
-        if userInitiated { prompts.inform("The update wasn't installed.", error.localizedDescription) }
+        if userInitiated { inform("The update wasn't installed.", error.localizedDescription) }
+    }
+
+    /// Every message window goes through here: none once quitting has started.
+    private func inform(_ title: String, _ text: String) {
+        guard !shuttingDown else { return }
+        prompts.inform(title, text)
     }
 
     /// At quit: stops a download (its files are removed) and removes a staged update
@@ -548,17 +559,48 @@ final class Updater {
     /// From the first line, nothing new starts and late results are refused; the staged copy
     /// and its approval are forgotten before any file is touched, so a verification that
     /// returns meanwhile finds nothing to swap.
+    ///
+    /// It waits for that clean-up, including a download that finished just as it was cancelled
+    /// and one being removed after Cancel, but never longer than `quitWait`: past that, the
+    /// app quits and anything left is in the temporary folders, which macOS clears.
     func shutdown() async {
         shuttingDown = true
         timer?.invalidate()
-        let s = staged
+        let s = staged, preparing = self.preparing, late = lateCleanup, backend = self.backend
         staged = nil
         approval = nil
-        if let preparing {
-            preparing.cancel()
-            _ = await preparing.result
+        preparing?.cancel()
+        let work = Task { @MainActor in
+            if let preparing, case .success(let download) = await preparing.result {
+                _ = await backend.discard(download, committed: false)
+            }
+            await late?.value
+            if let s { _ = await backend.discard(s, committed: false) }
         }
-        if let s { await backend.discard(s, committed: false) }
+        await wait(atMost: quitWait, for: work)
+    }
+
+    /// How long quitting waits for the clean-up.
+    var quitWait: TimeInterval = 10
+    /// The removal of a download thrown away after Cancel, which quitting waits for.
+    private var lateCleanup: Task<Void, Never>?
+
+    /// Returns when `work` finishes or after `seconds`, whichever is first. (A task group
+    /// would not do: it waits for every child, and awaiting a task's value ignores
+    /// cancellation, so the time limit would never cut it short.)
+    private func wait(atMost seconds: TimeInterval, for work: Task<Void, Never>) async {
+        final class Once { var continuation: CheckedContinuation<Void, Never>? }
+        let once = Once()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            once.continuation = c
+            let finish: @MainActor () -> Void = {
+                let c = once.continuation
+                once.continuation = nil
+                c?.resume()
+            }
+            Task { @MainActor in await work.value; finish() }
+            Task { @MainActor in try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); finish() }
+        }
     }
 
     /// Removes a staged update that never went in: forgotten first, then its files.

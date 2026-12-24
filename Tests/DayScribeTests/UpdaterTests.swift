@@ -813,6 +813,31 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(gate.holds, 0)
     }
 
+    /// QA round 2, P3: a manual install's re-verification, or a manual check, fails after
+    /// quitting has started. No message window appears.
+    func testNoErrorWindowOnceQuittingHasStarted() async {
+        backend.holdReverify = true
+        backend.reverifyError = UpdateInstaller.Failure.untrustedApp("QA")
+        let u = makeUpdater()
+        let click = Task { await u.check(userInitiated: true) }
+        await until { backend.reverifyHold != nil }
+        await u.shutdown()
+        backend.resumeReverify()
+        await click.value
+        XCTAssertEqual(prompts.informed, [], "not \"The update wasn't installed.\"")
+        XCTAssertEqual(backend.commits, 0)
+
+        let v = makeUpdater()
+        backend.holdFetch = true
+        backend.fetchError = Down()
+        let check = Task { await v.check(userInitiated: true) }
+        await until { backend.fetchHold != nil }
+        await v.shutdown()
+        backend.resumeFetch()
+        await check.value
+        XCTAssertEqual(prompts.informed, [], "not \"Couldn't check for updates.\"")
+    }
+
     func testAFailedPrepareDropsThePendingRelease() async {
         backend.prepareError = UpdateInstaller.Failure.notEnoughSpace(needed: 1 << 30, folder: "/Applications")
         let u = makeUpdater()
