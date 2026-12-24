@@ -10,14 +10,17 @@ public protocol TranscriptionService: Sendable {
 
 // One actor owns the resident context; inference never runs on the UI actor.
 public actor WhisperTranscriptionService: TranscriptionService {
+    /// The whisper.cpp context. Only this actor uses it; the box lets `deinit`, which
+    /// runs after the last use, free it.
+    private struct Context: @unchecked Sendable { let raw: UnsafeMutableRawPointer }
     private let model: URL
-    private var context: UnsafeMutableRawPointer?
+    private var context: Context?
 
     public init(model: URL) { self.model = model }
-    deinit { if let context { ds_whisper_destroy(context) } }
+    deinit { if let context { ds_whisper_destroy(context.raw) } }
 
     public func shutdown() {
-        if let context { ds_whisper_destroy(context) }
+        if let context { ds_whisper_destroy(context.raw) }
         context = nil
     }
 
@@ -26,7 +29,7 @@ public actor WhisperTranscriptionService: TranscriptionService {
         guard FileManager.default.isReadableFile(atPath: model.path) else {
             throw DayScribeError.message("The local Whisper model is missing. Rebuild DayScribe using scripts/build.sh. Expected: \(model.path)")
         }
-        context = ds_whisper_create(model.path)
+        context = ds_whisper_create(model.path).map(Context.init)
         guard context != nil else {
             throw DayScribeError.message("Whisper could not load the local model. Check available memory and rebuild if the model is damaged.")
         }
@@ -49,7 +52,7 @@ public actor WhisperTranscriptionService: TranscriptionService {
         var energy: Double = 0
         for i in 0..<count { energy += Double(samples[i]) * Double(samples[i]) }
         guard sqrt(energy / Double(count)) > 0.0001 else { throw DayScribeError.emptyTranscript }
-        guard let output = ds_whisper_transcribe(context, samples, Int32(count)) else {
+        guard let output = ds_whisper_transcribe(context?.raw, samples, Int32(count)) else {
             throw DayScribeError.message("Local speech recognition failed.")
         }
         defer { ds_whisper_free_text(output) }

@@ -21,13 +21,19 @@ ARCHS="$(resolve_archs)"
 xcrun --find swift >/dev/null || { echo "Install Xcode or the Xcode Command Line Tools first." >&2; exit 1; }
 mkdir -p .vendor
 
-WHISPER_VERSION="1.9.4"
-WHISPER_SHA256="57e280cee375ab02425b806ad5146b99f6eb9357e3c2b31357c8a6af2e2e44ae"
+WHISPER_VERSION="1.9.6"
+WHISPER_SHA256="7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
 fetch "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v$WHISPER_VERSION.tar.gz" \
     ".vendor/whisper-v$WHISPER_VERSION.tar.gz" "$WHISPER_SHA256"
-if [[ ! -f .vendor/whisper.cpp/CMakeLists.txt ]]; then
+# The extracted source records its version, so changing the pin above replaces it
+# instead of silently building the old one. The engine is then rebuilt from
+# scratch: the archive's files keep their release dates, which are older than the
+# previous build's objects, so an incremental build would mix the two versions.
+if [[ "$(cat .vendor/whisper.cpp/.dayscribe-version 2>/dev/null)" != "$WHISPER_VERSION" ]]; then
+    rm -rf .vendor/whisper.cpp ".vendor/whisper.cpp-$WHISPER_VERSION" .build/native
     tar -xzf ".vendor/whisper-v$WHISPER_VERSION.tar.gz" -C .vendor
     mv ".vendor/whisper.cpp-$WHISPER_VERSION" .vendor/whisper.cpp
+    echo "$WHISPER_VERSION" > .vendor/whisper.cpp/.dayscribe-version
 fi
 
 if command -v cmake >/dev/null; then

@@ -23,9 +23,14 @@ installed outside the project directory. See the README for details.
 - Run `make test` and `make smoke`; both must pass.
 - Do the manual acceptance check in the README if you touched recording,
   the shortcut, the menu, notifications, or file writing.
-- Keep the privacy promise: no networking code in the app, no telemetry, no
-  logging of audio or transcript contents. Downloads happen only in
-  `scripts/`, only from pinned URLs, and only with checksum verification.
+- Keep the privacy promise: no network access in the app beyond the updater
+  (which reads this repository's releases and nothing else), no telemetry, no
+  logging of audio or transcript contents, and nothing about the user or their
+  notes in any request. Build downloads happen only in `scripts/`, only from
+  pinned URLs, and only with checksum verification.
+- If you touch the updater, run `swift test` with a published release's
+  `DayScribe.dmg` and `DayScribe.dmg.sha256` in `tmp/update-fixture/`: the
+  end-to-end install tests skip without them.
 - Do not commit the model, whisper.cpp sources, or build output. `.gitignore`
   already excludes them.
 - Match the existing style: Swift 6 strict concurrency, `@MainActor` UI code,

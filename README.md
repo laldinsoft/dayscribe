@@ -10,7 +10,7 @@ A tiny, native macOS menu bar utility for capturing voice notes into a daily Mar
 
 **Control + Option + N → speak → Control + Option + N → note appended to today's Markdown.**
 
-- **Fully local.** Transcription uses a statically linked [whisper.cpp](https://github.com/ggml-org/whisper.cpp), accelerated by Metal on Apple Silicon and by Accelerate and AVX2 on Intel. The app has no networking code, no account, no API key, no telemetry.
+- **Fully local transcription.** Speech is transcribed on your Mac by a statically linked [whisper.cpp](https://github.com/ggml-org/whisper.cpp), accelerated by Metal on Apple Silicon and by Accelerate and AVX2 on Intel. DayScribe itself never sends your audio or notes anywhere (if your Documents folder syncs through iCloud Drive or another service, the notes folder in it syncs too). No account, no API key, no telemetry. The only thing DayScribe does online is [updates](#updates): checking for a new version and downloading it.
 - **Plain files.** Notes are appended to `~/Documents/Dictation/YYYY-MM-DD.md`. Nothing else is stored.
 - **Stays out of the way.** No window, no Dock icon, one global shortcut that works while other apps have focus.
 - **Safe by default.** Audio is deleted only after the note is durably written. Anything that fails is kept for manual recovery.
@@ -24,7 +24,23 @@ A tiny, native macOS menu bar utility for capturing voice notes into a daily Mar
 3. Open DayScribe from Applications (or Launchpad). A microphone icon appears in the menu bar; there is no window.
 4. Press **Control + Option + N**, allow microphone access, speak, and press it again. Your note is in `Documents/Dictation`.
 
-The download is signed by Laldinsoft Ltd and notarized by Apple, so it opens normally. Everything, including the speech model, is inside the app: no account, no further downloads, and no internet connection needed after this. To update, download the new version and replace the app in Applications. To uninstall, quit DayScribe from its menu and move it to the Trash.
+The download is signed by Laldinsoft Ltd and notarized by Apple, so it opens normally. Everything, including the speech model, is inside the app: no account, and no internet connection is needed to record and transcribe. DayScribe keeps itself up to date (see [Updates](#updates)). To uninstall, quit DayScribe from its menu and move it to the Trash.
+
+### Updates
+
+DayScribe updates itself. At launch and once a day it reads this repository's latest release on GitHub. When there is a newer version it downloads it (about 430 MB, because the speech model is inside the app) and checks it: the download must match the release's checksum, and the app inside must be signed by Laldinsoft, notarized by Apple and carry DayScribe's own identifier. Only then does it replace the app in one step, wherever you keep it, and reopen. Your notes and recordings stay where they are.
+
+The previous version is moved to the Trash, never deleted, so it is still there if you need it. It is about 500 MB, again because of the speech model, and it stays on the disk until you empty the Trash. If the Trash refuses it, the **Updates** submenu says where it was left.
+
+It never replaces itself while you are recording, while a note is being transcribed or written, or while a recording is still in its `Pending` folder (see [Audio and recovery](#audio-and-recovery)): the new version waits until DayScribe is idle. An automatic install also waits until DayScribe has had nothing to do for five minutes. Automatic downloads skip metered and Low Data Mode connections and start again on another connection. There must be room on the disk for the download and the new app, with 1 GB to spare; moving the old copy to the Trash frees nothing.
+
+DayScribe reads the latest release once a day. If that daily check is due when a waiting version would go in by itself, the check runs first, and a version withdrawn or replaced by then doesn't go in. A version withdrawn since the last check can still go in until the next one. If a check fails, a waiting version doesn't go in by itself until a check succeeds; DayScribe tries again every hour.
+
+**Check for Updates…** in the menu checks at once and shows the download's progress, with a Cancel button. **Not Now** keeps that version from installing by itself for a day, even if DayScribe restarts. The menu's **Updates** submenu turns off automatic checking, or only automatic installing; with installing off, a downloaded version waits in the menu as **Install X.Y.Z and Relaunch**, which installs exactly the version it names.
+
+What goes online is only the update check and the download: HTTPS requests to `api.github.com` and GitHub's download servers. They carry DayScribe's version number in the User-Agent header and nothing about you, your notes or your recordings, so GitHub sees what it sees in any ordinary web request, such as your IP address. Transcription stays on your Mac. With **Updates ▸ Check Automatically** turned off, DayScribe goes online only when you choose **Check for Updates…** or **Install X.Y.Z and Relaunch**; choosing Install downloads the new version even with automatic checking off.
+
+Version 0.4.0 and earlier have no updater. Install the first version that has one by hand, once: download it from the link above and replace the app in Applications. After that it updates itself. A copy you built yourself also updates to the published release, but because its signature changes, macOS asks for microphone permission again.
 
 ## Build from source
 
@@ -102,6 +118,9 @@ Menu actions:
 - **Open Notes Folder** — opens Finder
 - **Show Last Error…** — available after a problem, kept only in memory
 - **Launch at Login** — toggles automatic startup after you sign in
+- **Check for Updates…** — checks GitHub now and offers a newer version
+- **Install X.Y.Z and Relaunch** — shown when a newer version has been found
+- **Updates** — the update status, and the **Check Automatically** and **Install Automatically** switches
 - **Quit DayScribe**
 
 There is no normal window or Dock icon. Successful notes are silent. Errors request permission to display macOS notifications; if notifications are denied or unavailable, an alert displays the recovery information.
@@ -139,13 +158,15 @@ The failure folder is the explicit exception to audio deletion. Review and remov
 dist/DayScribe.app/Contents/MacOS/DayScribe --transcribe /path/to/recovered.wav
 ```
 
-`instance.lock` in Application Support prevents two copies running at once; it contains no notes or history. The app keeps no database, transcript cache, telemetry, analytics, or persistent application log.
+`instance.lock` in Application Support prevents two copies running at once; it contains no notes or history. The app keeps no database, transcript cache, telemetry, analytics, or persistent application log. Its only preferences are about updates: the two switches, the time of the last check, versions declined with **Not Now** in the last day, and where a previous version was left if the Trash refused it. They are in `~/Library/Preferences/com.laldinsoft.dayscribe.plist`.
 
 ## Local transcription and privacy
 
-The app links [whisper.cpp v1.9.4](https://github.com/ggml-org/whisper.cpp/tree/v1.9.4) directly and keeps the `small.en` model resident. On Apple Silicon inference runs on the GPU through Metal, with Accelerate alongside it. Intel Macs have no GPU that whisper.cpp's Metal kernels can use, so they transcribe on the CPU with Accelerate and AVX2/FMA kernels; that works the same way and produces the same notes, but takes a few seconds per note rather than well under one. (The AVX2 baseline is Haswell and later, which covers every Intel Mac that can run macOS 14.) Beam-search decoding favors accuracy. The UI remains responsive because loading and inference run outside the main actor. First-run Metal initialization may take longer; actual latency depends on your Mac, note length, and audio quality. One-to-two-second transcription is an Apple Silicon target, not a guarantee.
+The app links [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6) directly and keeps the `small.en` model resident. On Apple Silicon inference runs on the GPU through Metal, with Accelerate alongside it. Intel Macs have no GPU that whisper.cpp's Metal kernels can use, so they transcribe on the CPU with Accelerate and AVX2/FMA kernels; that works the same way and produces the same notes, but takes a few seconds per note rather than well under one. (The AVX2 baseline is Haswell and later, which covers every Intel Mac that can run macOS 14.) Beam-search decoding favors accuracy. The UI remains responsive because loading and inference run outside the main actor. First-run Metal initialization may take longer; actual latency depends on your Mac, note length, and audio quality. One-to-two-second transcription is an Apple Silicon target, not a guarantee.
 
-All recording and inference run locally. The runtime has no networking code, external transcription process, Apple Speech service, API key, or model downloader. Whisper's curl support and server/examples are disabled at build time. Audio and transcript contents are not logged. The smoke test has been verified to pass under a macOS sandbox that denies all network access.
+All recording and inference run locally. Transcription uses no network, external transcription process, Apple Speech service, API key, or model downloader. Whisper's curl support and server/examples are disabled at build time. Audio and transcript contents are not logged. The smoke test has been verified to pass under a macOS sandbox that denies all network access.
+
+The app's only network code is the updater. It checks this repository's releases and downloads new versions, and DayScribe sends no audio or notes, and nothing about them (see [Updates](#updates)). Transcription doesn't use the network.
 
 Your own filesystem settings still apply: if macOS syncs Documents with iCloud or another service, the notes and failed recordings in that directory can be synced by that service. Use a locally stored Documents directory if you require these files to stay only on this Mac.
 
@@ -169,10 +190,15 @@ Sources/DayScribe/
   AudioRecorder.swift           AVFoundation microphone capture
   NotificationManager.swift     Failure notifications and alert fallback
   LoginItemManager.swift        Launch at Login via ServiceManagement
+  Updater.swift                 When to check, download and install; never mid-note
+  UpdateInstaller.swift         Download, checksum, signature and notarization checks, atomic swap
+  UpdateProgressWindow.swift    Progress and Cancel for a download you started
+  UpdateSupport.swift           The update switches and the metered-connection check
 Sources/DayScribeCore/
   TranscriptionService.swift    Swappable protocol + resident Whisper actor
   NotesWriter.swift             Append-only daily Markdown writer
   RecordingStore.swift          Pending and failed audio storage
+  UpdateFeed.swift              GitHub release feed, versions, limits, install and space rules
 Sources/WhisperBridge/          Small C ABI over whisper.cpp
 Resources/                      App metadata and microphone entitlement
 scripts/                        Reproducible local setup, build, verification
@@ -219,7 +245,7 @@ The model is inside the app bundle. Your notes, failed recordings, and microphon
 
 ### Launch at Login administration
 
-The menu reads the current macOS setting whenever it opens, including changes you make in System Settings. Uncheck **Launch at Login** to disable it. macOS stores the setting; DayScribe does not create a settings database or LaunchAgent file.
+The menu reads the current macOS setting whenever it opens, including changes you make in System Settings. Uncheck **Launch at Login** to disable it. macOS stores the setting; DayScribe does not create a LaunchAgent file.
 
 For local installation scripts, use the executable in the app's final installed location:
 
@@ -229,7 +255,7 @@ For local installation scripts, use the executable in the app's final installed 
 ~/Applications/DayScribe.app/Contents/MacOS/DayScribe --disable-login
 ```
 
-When updating, quit DayScribe before replacing the installed app. Reopen it and check **Launch at Login**. Ad-hoc signing may also require granting microphone permission again. If you relocate the app, disable Launch at Login first, move it, then re-enable it from the new location.
+The updater replaces the app in place, so Launch at Login keeps working. When you replace the app by hand instead (version 0.4.0 and earlier, or a build of your own), quit DayScribe first, then reopen it and check **Launch at Login**. Ad-hoc signing may also require granting microphone permission again. If you relocate the app, disable Launch at Login first, move it, then re-enable it from the new location.
 
 ## License
 

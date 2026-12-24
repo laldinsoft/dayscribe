@@ -1,6 +1,6 @@
 # Third-party components
 
-DayScribe statically links [whisper.cpp v1.9.4](https://github.com/ggml-org/whisper.cpp/tree/v1.9.4), including ggml, under the MIT license. Its complete upstream license is copied into the app bundle at build time.
+DayScribe statically links [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6), including ggml, under the MIT license. Its complete upstream license is copied into the app bundle at build time.
 
 The bundled `small.en` model is a GGML conversion of [OpenAI Whisper](https://github.com/openai/whisper), whose code and model weights are released under the MIT license. It is downloaded from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) during setup. Using these local weights does not use an OpenAI service or API.
 

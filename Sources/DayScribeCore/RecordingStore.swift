@@ -32,6 +32,14 @@ public struct RecordingStore: Sendable {
         return destination
     }
 
+    /// False only when `Pending/` is certainly absent or certainly holds no recording. A lookup
+    /// that fails (no permission, say) counts as "there may be one".
+    public func mayHavePending() -> Bool {
+        var st = stat()
+        if lstat(pendingDirectory.path, &st) != 0 { return errno != ENOENT }
+        return (try? pendingRecordings().isEmpty) != true
+    }
+
     public func pendingRecordings() throws -> [URL] {
         guard FileManager.default.fileExists(atPath: pendingDirectory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: pendingDirectory,

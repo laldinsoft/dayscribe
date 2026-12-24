@@ -6,6 +6,9 @@ dist/
 *.xcworkspace
 xcuserdata/
 
+# Worktrees, scratch files and the updater's test fixture (tmp/update-fixture/)
+/tmp/
+
 # Downloaded at build time by scripts/bootstrap.sh (never committed)
 .vendor/
 .tools/
