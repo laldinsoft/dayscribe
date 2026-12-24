@@ -24,7 +24,8 @@
   only), what doesn't, and how to turn it off. Copies of 0.4.0 and earlier have
   no updater: install the next release by hand once.
 - whisper.cpp 1.9.4 → 1.9.6 (its ggml 0.23.0 → 1.0.0). The sample transcribes
-  to the same text in the same time. The `small.en` model is unchanged.
+  to the same text, and on Apple Silicon in the same time. The `small.en` model
+  is unchanged.
 - `scripts/bootstrap.sh` replaces the extracted whisper.cpp source and rebuilds
   the engine from scratch when the pinned version changes. It used to keep
   building the old source, or mix old and new objects.
