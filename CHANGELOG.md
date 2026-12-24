@@ -12,9 +12,11 @@
   Trash refuses it, the Updates submenu says where it was left. Only the copy
   that is running is replaced: if it was moved, replaced or updated by hand
   since launch, nothing is installed.
-- A waiting version is checked against the feed again before it goes in by
-  itself, so a withdrawn or replaced release never goes in. After a failed
-  check it waits for one that succeeds, retried hourly. Not Now holds a version
+- If the daily check is due when a waiting version would go in by itself, the
+  check runs first, and a version withdrawn or replaced by then doesn't go in;
+  one withdrawn since the last check can still go in until the next. After a
+  failed check a waiting version waits for one that succeeds, retried hourly.
+  Choosing Install downloads and installs even with automatic checking off. Not Now holds a version
   back for a day, across restarts; Install X.Y.Z in the menu installs exactly
   that version; after one update, nothing more is installed until DayScribe
   reopens.
@@ -30,13 +32,16 @@
   installing. The app's only preferences are these two switches, the time of
   the last check, versions declined with Not Now in the last day, and where a
   previous version was left if the Trash refused it.
-- Transcription is still entirely local. The README, `SECURITY.md` and
-  `CONTRIBUTING.md` now say what goes online (the update check and download
-  only), what doesn't, and how to turn it off. Copies of 0.4.0 and earlier have
-  no updater: install the next release by hand once.
-- whisper.cpp 1.9.4 → 1.9.6 (its ggml 0.23.0 → 1.0.0). The sample transcribes
-  to the same text, and on Apple Silicon in the same time. The `small.en` model
-  is unchanged.
+- Transcription is still entirely local, and DayScribe sends no audio or notes
+  (a notes folder in a synced Documents folder syncs through that service).
+  The README, `SECURITY.md` and `CONTRIBUTING.md` now say what goes online
+  (update checks and downloads only), what doesn't, and how to turn it off.
+  Copies of 0.4.0 and earlier have no updater: install the next release by
+  hand once.
+- whisper.cpp 1.9.4 → 1.9.6 (its ggml 0.23.0 → 1.0.0), for its fixes. The
+  sample transcribes to the same text. No speed change is claimed: one Apple
+  Silicon Mac showed none, and the CI timings were inconclusive, especially on
+  Intel. The `small.en` model is unchanged.
 - `scripts/bootstrap.sh` replaces the extracted whisper.cpp source and rebuilds
   the engine from scratch when the pinned version changes. It used to keep
   building the old source, or mix old and new objects.

@@ -10,7 +10,7 @@ A tiny, native macOS menu bar utility for capturing voice notes into a daily Mar
 
 **Control + Option + N → speak → Control + Option + N → note appended to today's Markdown.**
 
-- **Fully local transcription.** Speech is transcribed on your Mac by a statically linked [whisper.cpp](https://github.com/ggml-org/whisper.cpp), accelerated by Metal on Apple Silicon and by Accelerate and AVX2 on Intel. Audio and notes never leave it. No account, no API key, no telemetry. The only thing that goes online is the [update check](#updates), which you can turn off.
+- **Fully local transcription.** Speech is transcribed on your Mac by a statically linked [whisper.cpp](https://github.com/ggml-org/whisper.cpp), accelerated by Metal on Apple Silicon and by Accelerate and AVX2 on Intel. DayScribe itself never sends your audio or notes anywhere (if your Documents folder syncs through iCloud Drive or another service, the notes folder in it syncs too). No account, no API key, no telemetry. The only thing DayScribe does online is [updates](#updates): checking for a new version and downloading it.
 - **Plain files.** Notes are appended to `~/Documents/Dictation/YYYY-MM-DD.md`. Nothing else is stored.
 - **Stays out of the way.** No window, no Dock icon, one global shortcut that works while other apps have focus.
 - **Safe by default.** Audio is deleted only after the note is durably written. Anything that fails is kept for manual recovery.
@@ -34,11 +34,11 @@ The previous version is moved to the Trash, never deleted, so it is still there 
 
 It never replaces itself while you are recording, while a note is being transcribed or written, or while a recording is still in its `Pending` folder (see [Audio and recovery](#audio-and-recovery)): the new version waits until DayScribe is idle. An automatic install also waits until DayScribe has had nothing to do for five minutes. Automatic downloads skip metered and Low Data Mode connections and start again on another connection. There must be room on the disk for the download and the new app, with 1 GB to spare; moving the old copy to the Trash frees nothing.
 
-Before a waiting version goes in by itself, DayScribe checks the release again, so a release that was withdrawn or replaced in the meantime never goes in. If that check fails, it waits for one that succeeds and tries again every hour.
+DayScribe reads the latest release once a day. If that daily check is due when a waiting version would go in by itself, the check runs first, and a version withdrawn or replaced by then doesn't go in. A version withdrawn since the last check can still go in until the next one. If a check fails, a waiting version doesn't go in by itself until a check succeeds; DayScribe tries again every hour.
 
 **Check for Updates…** in the menu checks at once and shows the download's progress, with a Cancel button. **Not Now** keeps that version from installing by itself for a day, even if DayScribe restarts. The menu's **Updates** submenu turns off automatic checking, or only automatic installing; with installing off, a downloaded version waits in the menu as **Install X.Y.Z and Relaunch**, which installs exactly the version it names.
 
-What goes online is only the update check and the download: HTTPS requests to `api.github.com` and GitHub's download servers. They carry DayScribe's version number in the User-Agent header and nothing about you, your notes or your recordings, so GitHub sees what it sees in any ordinary web request, such as your IP address. Transcription stays on your Mac. With **Updates ▸ Check Automatically** turned off, DayScribe goes online only when you choose **Check for Updates…**.
+What goes online is only the update check and the download: HTTPS requests to `api.github.com` and GitHub's download servers. They carry DayScribe's version number in the User-Agent header and nothing about you, your notes or your recordings, so GitHub sees what it sees in any ordinary web request, such as your IP address. Transcription stays on your Mac. With **Updates ▸ Check Automatically** turned off, DayScribe goes online only when you choose **Check for Updates…** or **Install X.Y.Z and Relaunch**; choosing Install downloads the new version even with automatic checking off.
 
 Version 0.4.0 and earlier have no updater. Install the first version that has one by hand, once: download it from the link above and replace the app in Applications. After that it updates itself. A copy you built yourself also updates to the published release, but because its signature changes, macOS asks for microphone permission again.
 
@@ -166,7 +166,7 @@ The app links [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/tree/
 
 All recording and inference run locally. Transcription uses no network, external transcription process, Apple Speech service, API key, or model downloader. Whisper's curl support and server/examples are disabled at build time. Audio and transcript contents are not logged. The smoke test has been verified to pass under a macOS sandbox that denies all network access.
 
-The app's only network code is the updater. It reads this repository's releases and downloads new versions, and sends nothing about your notes or recordings (see [Updates](#updates)). Transcription doesn't use it.
+The app's only network code is the updater. It checks this repository's releases and downloads new versions, and DayScribe sends no audio or notes, and nothing about them (see [Updates](#updates)). Transcription doesn't use the network.
 
 Your own filesystem settings still apply: if macOS syncs Documents with iCloud or another service, the notes and failed recordings in that directory can be synced by that service. Use a locally stored Documents directory if you require these files to stay only on this Mac.
 

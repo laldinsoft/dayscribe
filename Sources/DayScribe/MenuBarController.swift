@@ -29,10 +29,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     var onToggleAutoCheck: (() -> Void)?
     var onToggleAutoInstall: (() -> Void)?
 
-    /// The words beside the update check: updates are the only thing that goes online,
-    /// and transcription never does.
-    static let localNote = "Transcription always stays on this Mac."
-    static let onlineNote = "Updates only read DayScribe’s releases on GitHub."
+    /// The words beside the update check: update checks and downloads are the only thing
+    /// that goes online; DayScribe sends no audio or notes, and transcription never does.
+    static let localNote = "DayScribe sends no audio or notes. Transcription stays on this Mac."
+    static let onlineNote = "Update checks and downloads use only DayScribe’s releases on GitHub."
 
     override init() {
         super.init()
