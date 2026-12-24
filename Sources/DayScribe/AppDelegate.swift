@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menu: MenuBarController!
     private var manager: RecordingManager!
     private var notifications: NotificationManager!
+    private var updater: Updater?
+    private let updateSettings = UpdateSettings()
+    private lazy var progressWindow = UpdateProgressWindow()
     private let shortcut = GlobalShortcutManager()
     private var instanceLock: Int32 = -1
     private var terminating = false
@@ -37,9 +40,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         manager = RecordingManager(transcription: WhisperTranscriptionService(model: modelURL()),
             writer: writer, store: store, notifications: notifications)
         menu = MenuBarController()
+        let updater = Updater.live(settings: updateSettings, gate: manager)
+        self.updater = updater
         manager.onChange = { [weak self] in
             guard let self else { return }
-            self.menu.update(state: self.manager.state, hasError: self.manager.lastError != nil)
+            self.menu.update(state: self.manager.state, hasError: self.manager.lastError != nil,
+                             installing: self.manager.heldForUpdate)
+            self.updater?.gateChanged()
+        }
+        updater.onChange = { [weak self] in self?.refreshUpdates() }
+        progressWindow.onCancel = { [weak updater] in updater?.cancelDownload() }
+        menu.onCheckForUpdates = { [weak updater] in Task { await updater?.check(userInitiated: true) } }
+        menu.onInstallUpdate = { [weak updater] in Task { await updater?.installPending() } }
+        menu.onToggleAutoCheck = { [weak self] in
+            guard let self else { return }
+            self.updateSettings.autoCheck.toggle()
+            self.refreshUpdates()
+        }
+        menu.onToggleAutoInstall = { [weak self] in
+            guard let self else { return }
+            self.updateSettings.autoInstall.toggle()
+            self.refreshUpdates()
         }
         menu.onToggle = { [weak self] in self?.manager.toggle() }
         shortcut.onPress = { [weak self] in self?.manager.toggle() }
@@ -60,7 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.notifications.showAlert(title: "DayScribe", message: message)
         }
         menu.onQuit = { NSApp.terminate(nil) }
-        menu.onOpenMenu = { [weak self] in self?.refreshLoginItem() }
+        menu.onOpenMenu = { [weak self] in
+            self?.refreshLoginItem()
+            self?.refreshUpdates()
+        }
         menu.onToggleLogin = { [weak self] in
             guard let self else { return }
             if LoginItemManager.status == .requiresApproval {
@@ -72,14 +96,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.refreshLoginItem()
         }
         refreshLoginItem()
+        refreshUpdates()
         do { try shortcut.register() }
         catch { manager.report(error.localizedDescription) }
         manager.prepare()
+        updater.start()
     }
 
     private func refreshLoginItem() {
         menu.updateLoginItem(enabled: LoginItemManager.status == .enabled,
                              requiresApproval: LoginItemManager.status == .requiresApproval)
+    }
+
+    private func refreshUpdates() {
+        guard let updater else { return }
+        menu.updateUpdates(status: updater.statusText, autoCheck: updateSettings.autoCheck,
+                           autoInstall: updateSettings.autoInstall,
+                           installable: (updater.staged?.version ?? updater.pending?.version)?.description,
+                           busy: updater.busy)
+        if updater.showsProgress { progressWindow.show(updater.state) } else { progressWindow.close() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -88,7 +123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let manager else { return .terminateNow }
         terminating = true
         shortcut.unregister()
+        progressWindow.close()
         Task {
+            // A download in progress is stopped and its files removed; a staged update
+            // that never went in is removed too.
+            await updater?.shutdown()
             await manager.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }

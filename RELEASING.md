@@ -27,6 +27,34 @@ The **Release** workflow checks the tag matches `Info.plist`, runs
 Notarization uploads the app twice (the app, then the disk image), so expect
 it to take 15–30 minutes.
 
+## What the in-app updater relies on
+
+From the first release that has the updater (the one after 0.4.0), every
+installed copy updates itself from
+`api.github.com/repos/laldinsoft/dayscribe/releases/latest`. Every release
+must therefore:
+
+- be tagged `vX.Y.Z` (numbers only) and not be a draft or pre-release; a
+  pre-release is the way to publish a build the updater must not offer;
+- carry the assets `DayScribe.dmg` and `DayScribe.dmg.sha256` under exactly
+  those names, the image no larger than 1 GiB;
+- hold an app whose `CFBundleShortVersionString` equals the tag, with bundle id
+  `com.laldinsoft.dayscribe`, signed with the Developer ID of team
+  `A8F2K75G7M` and notarized with the ticket stapled. `scripts/release.sh`
+  already does all of this.
+
+Keep the bundle id and the signing team: macOS ties the microphone permission
+to them, so a release signed any other way would ask every user for it again,
+and the updater refuses it anyway.
+
+A release that misses any of these is refused by every installed copy, so it is
+never half-installed. Publishing a release starts automatic downloads (about
+430 MB each) on users' Macs within a day; each copy installs it once it has
+been idle for five minutes, never while a note is in hand.
+
+Copies of 0.4.0 and earlier have no updater: their users install the first
+release with one by hand, from the download link.
+
 ## Releasing from a Mac instead
 
 With the Developer ID certificate in your keychain and notary credentials

@@ -7,24 +7,53 @@ enum RecordingState: Equatable {
 }
 
 @MainActor
-final class RecordingManager {
-    private(set) var state: RecordingState = .loading { didSet { onChange?() } }
+final class RecordingManager: InstallGate {
+    private(set) var state: RecordingState = .loading {
+        didSet {
+            lastChange = ProcessInfo.processInfo.systemUptime
+            onChange?()
+        }
+    }
     private(set) var lastError: String? { didSet { onChange?() } }
+    /// An update is being put in: new recordings don't start, and DayScribe is about
+    /// to relaunch.
+    private(set) var heldForUpdate = false { didSet { onChange?() } }
     var onChange: (() -> Void)?
     private let recorder = AudioRecorder()
     private let transcription: any TranscriptionService
     private let writer: NotesWriter
     private let store: RecordingStore
-    private let notifications: NotificationManager
+    private let notifications: NotificationManager?
     private var recordingURL: URL?
     private var startedAt: Date?
     private var operation: Task<Void, Never>?
+    private var lastChange = ProcessInfo.processInfo.systemUptime
 
     var isBusy: Bool { [.loading, .requestingPermission, .recording, .transcribing].contains(state) }
-    var canToggle: Bool { [.idle, .error, .recording].contains(state) }
+    var canToggle: Bool { !heldForUpdate && [.idle, .error, .recording].contains(state) }
+
+    // MARK: InstallGate
+
+    /// Nothing recording, transcribing or writing, the model loaded, and no recording
+    /// waiting in `Pending/`. A recording that couldn't be moved out of `Pending/` keeps
+    /// DayScribe busy until it is dealt with; an unreadable folder counts as busy too.
+    var isIdle: Bool {
+        guard [.idle, .error].contains(state) else { return false }
+        return (try? store.pendingRecordings().isEmpty) ?? false
+    }
+
+    var idleFor: TimeInterval { isIdle ? ProcessInfo.processInfo.systemUptime - lastChange : 0 }
+
+    func holdForInstall() -> Bool {
+        guard !heldForUpdate, isIdle else { return false }
+        heldForUpdate = true
+        return true
+    }
+
+    func releaseHold() { heldForUpdate = false }
 
     init(transcription: any TranscriptionService, writer: NotesWriter,
-         store: RecordingStore, notifications: NotificationManager) {
+         store: RecordingStore, notifications: NotificationManager?) {
         self.transcription = transcription
         self.writer = writer
         self.store = store
@@ -51,6 +80,7 @@ final class RecordingManager {
     }
 
     func toggle() {
+        guard !heldForUpdate else { return }
         switch state {
         case .idle, .error: start()
         case .recording: stopAndTranscribe()
@@ -128,7 +158,7 @@ final class RecordingManager {
 
     func report(_ message: String) {
         lastError = message
-        notifications.report(title: "DayScribe needs attention", message: message)
+        notifications?.report(title: "DayScribe needs attention", message: message)
     }
 
     func shutdown() async {

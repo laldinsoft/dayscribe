@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- DayScribe updates itself. It checks this repository's GitHub releases at
+  launch and once a day, and **Check for Updates…** in the menu checks at
+  once. A new version (about 430 MB, with the speech model inside) goes in only
+  if it matches the release's checksum and is signed by Laldinsoft, notarized
+  by Apple, accepted by Gatekeeper and has DayScribe's bundle id. It then
+  replaces the app in one step, wherever it is kept, and reopens.
+- Never while a note is in hand: nothing is replaced while recording,
+  transcribing or writing a note, or while a recording waits in `Pending/`.
+  New recordings are held off from the moment the swap is decided until the
+  relaunch. Automatic installs also wait for five idle minutes.
+- The download is streamed to disk, needs room for itself and the new app with
+  1 GB to spare, and is removed if it fails, is refused or is cancelled.
+  Automatic downloads skip metered and Low Data Mode connections. A download
+  you start shows its progress, with Cancel.
+- The menu's **Updates** submenu turns off automatic checking or automatic
+  installing. These two switches and the time of the last check are the app's
+  only preferences.
+- Transcription is still entirely local. The README, `SECURITY.md` and
+  `CONTRIBUTING.md` now say what goes online (the update check and download
+  only), what doesn't, and how to turn it off. Copies of 0.4.0 and earlier have
+  no updater: install the next release by hand once.
+- whisper.cpp 1.9.4 → 1.9.6 (its ggml 0.23.0 → 1.0.0). The sample transcribes
+  to the same text in the same time. The `small.en` model is unchanged.
+- `scripts/bootstrap.sh` replaces the extracted whisper.cpp source and rebuilds
+  the engine from scratch when the pinned version changes. It used to keep
+  building the old source, or mix old and new objects.
+- Swift 6 language mode (tools version 6.0).
+- CI and releases run on GitHub's macOS 26 images (Apple Silicon and Intel).
+  The macOS 15 images retire in November 2027. The app still supports macOS 14
+  on both.
+
 ## 0.4.0 — 2026-10-03
 
 - App icon: a day-to-a-page calendar sheet whose last line is a sound wave
