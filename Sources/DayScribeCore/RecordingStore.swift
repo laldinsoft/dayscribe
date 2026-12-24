@@ -33,11 +33,15 @@ public struct RecordingStore: Sendable {
     }
 
     /// False only when `Pending/` is certainly absent or certainly holds no recording. A lookup
-    /// that fails (no permission, say) counts as "there may be one".
+    /// that fails (no permission, say) counts as "there may be one", and so does a linked
+    /// `Pending/` whose target can't be looked up.
     public func mayHavePending() -> Bool {
         var st = stat()
         if lstat(pendingDirectory.path, &st) != 0 { return errno != ENOENT }
-        return (try? pendingRecordings().isEmpty) != true
+        if stat(pendingDirectory.path, &st) != 0 { return true }
+        // List the folder itself, also when `Pending` is a link to it.
+        let target = RecordingStore(pendingDirectory: pendingDirectory.resolvingSymlinksInPath(), failedDirectory: failedDirectory)
+        return (try? target.pendingRecordings().isEmpty) != true
     }
 
     public func pendingRecordings() throws -> [URL] {

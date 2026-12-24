@@ -234,6 +234,48 @@ final class QuitAndCancelTests: XCTestCase {
         XCTAssertNil(u.staged)
     }
 
+    /// QA round 2, P3: quit while the download is Checking, the download then succeeds and its
+    /// removal is slow. Quitting waits until the removal is done.
+    func testQuitWaitsForTheRemovalOfALateDownload() async {
+        b.checking.held = true
+        let job = Task { await self.u.check(userInitiated: false) }
+        await b.checking.reached()
+        b.removal.held = true
+        final class Flag { var done = false }
+        let flag = Flag()
+        let quit = Task { await self.u.shutdown(); flag.done = true }
+        for _ in 0..<200 { await Task.yield() }
+        b.checking.resume()
+        await b.removal.reached()
+        for _ in 0..<200 { await Task.yield() }
+        let stage = b.base.appendingPathComponent("stage-1").path
+        XCTAssertFalse(flag.done, "still removing: quitting waits")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stage))
+        b.removal.resume()
+        await quit.value
+        await job.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage), "removed before quitting finished")
+        assertNothingInstalled()
+    }
+
+    /// The same, with a removal that doesn't finish: quitting gives up after `quitWait`.
+    func testAQuitNeverHangsOnTheCleanUp() async {
+        u.quitWait = 0.2
+        b.checking.held = true
+        let job = Task { await self.u.check(userInitiated: false) }
+        await b.checking.reached()
+        b.removal.held = true
+        let start = Date()
+        let quit = Task { await self.u.shutdown() }
+        for _ in 0..<200 { await Task.yield() }
+        b.checking.resume()
+        await quit.value
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3, "bounded")
+        b.removal.resume()
+        await job.value
+        assertNothingInstalled()
+    }
+
     // MARK: QA P3
 
     /// A Pending folder that can't be looked up counts as "there may be a recording".

@@ -29,7 +29,7 @@ it to take 15–30 minutes.
 
 ## What the in-app updater relies on
 
-From the first release that has the updater (the one after 0.4.0), every
+From 0.5.0, the first release that has the updater, every
 installed copy updates itself from
 `api.github.com/repos/laldinsoft/dayscribe/releases/latest`. Every release
 must therefore:
@@ -52,8 +52,8 @@ never half-installed. Publishing a release starts automatic downloads (about
 430 MB each) on users' Macs within a day; each copy installs it once it has
 been idle for five minutes, never while a note is in hand.
 
-Copies of 0.4.0 and earlier have no updater: their users install the first
-release with one by hand, from the download link.
+Copies of 0.4.0 and earlier have no updater: their users install 0.5.0 (or
+later) by hand, from the download link.
 
 ## Releasing from a Mac instead
 
