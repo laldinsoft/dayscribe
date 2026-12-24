@@ -9,6 +9,8 @@ on:
 # binary on Apple Silicon, and built and transcribed natively on Intel so the
 # x86_64 slice is exercised on real Intel hardware. Downloads are pinned and
 # checksum-verified by the scripts, so caching them is safe.
+# macOS 26 images: GitHub retires the macOS 15 ones (Intel and Apple Silicon) on
+# 29 November 2027. The app itself still targets macOS 14.
 jobs:
   test:
     name: Unit tests (${{ matrix.runner }})
@@ -16,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        runner: [macos-26, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Cache whisper.cpp source and static libraries
@@ -39,11 +41,11 @@ jobs:
       matrix:
         include:
           - name: Build universal app and smoke test
-            runner: macos-15
+            runner: macos-26
             arch: universal
             expect: arm64 x86_64
           - name: Build Intel app and smoke test
-            runner: macos-15-intel
+            runner: macos-26-intel
             arch: host
             expect: x86_64
     steps:
