@@ -11,12 +11,16 @@ protocol UpdateBackend: AnyObject {
     /// Cancelling the calling task stops the download and removes what it wrote.
     func prepare(_ release: ReleaseInfo, current: AppVersion?, avoidMetered: Bool,
                  progress: @escaping UpdateInstaller.Progress) async throws -> UpdateInstaller.Staged
-    /// Check the staged app again. Slow (signature and Gatekeeper), so it runs before
-    /// the final go-ahead.
-    func reverify(_ staged: UpdateInstaller.Staged) async throws
+    /// Check the staged app again. Slow (signature and Gatekeeper), so it runs off the main
+    /// actor before the final go-ahead. Returns the staged folder as verified.
+    func reverify(_ staged: UpdateInstaller.Staged) async throws -> UpdateInstaller.Verified
     /// Only the exchange. Quick and synchronous: called straight after the final go-ahead.
-    func swap(_ staged: UpdateInstaller.Staged) throws
-    func discard(_ staged: UpdateInstaller.Staged, committed: Bool)
+    /// Refuses a staged folder other than the one `reverify` checked.
+    func swap(_ staged: UpdateInstaller.Staged, verified: UpdateInstaller.Verified) throws
+    /// After an exchange, moves what came out to the Trash; otherwise removes the staging.
+    /// Off the main actor.
+    @discardableResult
+    func discard(_ staged: UpdateInstaller.Staged, committed: Bool) async -> UpdateInstaller.Cleanup
     func checkReplaceable() throws
     /// Starts the new copy once this one has quit, then quits.
     func relaunch() throws
@@ -26,7 +30,7 @@ protocol UpdateBackend: AnyObject {
 @MainActor
 protocol UpdatePrompts: AnyObject {
     func inform(_ title: String, _ text: String)
-    /// True to install now.
+    /// True to install now; false for Not Now or Release Notes.
     func offer(_ release: ReleaseInfo, current: AppVersion?, metered: Bool) -> Bool
 }
 
@@ -53,22 +57,32 @@ protocol NetworkConditions: AnyObject, Sendable {
 /// Checks GitHub Releases for a newer DayScribe at launch and about once a day, and
 /// with "Check for Updates…".
 ///
-/// One operation at a time: a check or an install holds `busy`, and the other waits
-/// its turn (it is refused, not queued).
+/// One operation at a time: a check, an offer or an install holds `busy`, and the other
+/// waits its turn (it is refused, not queued).
 ///
-/// An automatic install downloads in the background, but not on a metered or Low Data
-/// Mode connection. It goes in only when automatic installs are on and DayScribe has
-/// been idle for `UpdateTiming.settle`. An install the user asked for goes in as soon as
-/// DayScribe is idle. Either way it waits, staged and verified, while a note is being
-/// recorded, transcribed or written, or while a recording waits in `Pending/`. The last
-/// look at the gate, and the hold that stops a new recording, happen on the main actor
-/// with nothing awaited between them and the swap.
+/// - Nothing goes in while a note is in hand (`InstallGate`). The last look at the gate,
+///   and the hold that stops a new recording, happen on the main actor with nothing
+///   awaited between them and the swap.
+/// - A click on Install goes in as soon as DayScribe is idle. If it has to wait, it is held
+///   as approval for the version clicked, and a held click, like an automatic install,
+///   goes in only after a successful check. Not Now withdraws it.
+/// - An automatic install also needs automatic installs on, five idle minutes, and no Not
+///   Now for that version within a day (kept across restarts).
+/// - A due check always runs before a waiting copy may go in, also when it falls due during
+///   the final verification, so a withdrawn or superseded release never goes in. After a
+///   failed check it is retried hourly.
+/// - Automatic downloads skip metered and Low Data Mode connections; when the connection
+///   allows again, the feed is read again first.
+/// - After a swap nothing more is checked or exchanged: the app relaunches, or must be
+///   reopened by hand.
 @MainActor
 final class Updater {
     enum State: Equatable {
         case idle, checking, upToDate, available(AppVersion)
         case downloading(AppVersion, received: Int64, total: Int64?)
         case ready(AppVersion), installing(AppVersion), failed(String)
+        /// Swapped in; this process is still the old copy until it restarts.
+        case installed(AppVersion)
     }
 
     private(set) var state: State = .idle { didSet { if state != oldValue { onChange?() } } }
@@ -77,17 +91,33 @@ final class Updater {
     private(set) var pending: ReleaseInfo?
     /// A newer release downloaded and verified, waiting for its moment (or a click).
     private(set) var staged: UpdateInstaller.Staged?
-    /// A check or an install is running.
+    /// The last check succeeded (a waiting copy is then always that check's release). False
+    /// after a failed check, whatever is downloaded later: a waiting copy then goes in only
+    /// on a fresh click, until a check succeeds.
+    private(set) var confirmed = false
+    /// The version the user clicked Install for, held while a note was in hand. It goes in
+    /// as soon as DayScribe is idle, even with automatic installs off.
+    private(set) var approval: AppVersion?
+    /// A check, an offer or an install is running.
     private(set) var busy = false
-    /// The user asked for the staged update: it goes in as soon as DayScribe is idle,
-    /// whatever the automatic setting says.
-    private(set) var userAsked = false
     /// A download the user started is running: the progress window is up.
     private(set) var showsProgress = false { didSet { if showsProgress != oldValue { onChange?() } } }
     /// An automatic download held back by a metered or Low Data Mode connection.
     private(set) var waitingForNetwork = false
+    /// The version swapped in on disk. Once set, nothing else is checked or exchanged.
+    private(set) var installed: AppVersion?
+    /// Where the copy an update replaced was left, when the Trash refused it. Kept across the
+    /// restart, and shown until nothing is at that path any more.
+    private(set) var leftover: String? { didSet { defaults.set(leftover, forKey: Self.leftoverKey) } }
 
     static let lastCheckKey = "lastUpdateCheck"
+    static let leftoverKey = "updateLeftover"
+    static let declinesKey = "declinedUpdates"
+    /// How long Not Now holds back an automatic install of that version.
+    static let declineHold: TimeInterval = 24 * 3600
+    /// How soon a failed check is retried while a copy waits.
+    static let unconfirmedRetry: TimeInterval = 3600
+
     let current: AppVersion?
     var onChange: (() -> Void)?
     private let defaults: UserDefaults
@@ -97,6 +127,8 @@ final class Updater {
     private let network: NetworkConditions
     var autoCheck: () -> Bool
     var autoInstall: () -> Bool
+    /// The wall clock, for the daily check and Not Now; tests move it.
+    var now: () -> Date = Date.init
     private var preparing: Task<UpdateInstaller.Staged, Error>?
     private var timer: Timer?
 
@@ -112,6 +144,7 @@ final class Updater {
         self.autoCheck = autoCheck
         self.autoInstall = autoInstall
         lastChecked = defaults.object(forKey: Self.lastCheckKey) as? Date
+        leftover = defaults.string(forKey: Self.leftoverKey).flatMap { Self.mayExist($0) ? $0 : nil }
     }
 
     /// The app's own updater: GitHub, the real installer, alerts, the recording manager.
@@ -123,7 +156,31 @@ final class Updater {
                        autoInstall: { settings.autoCheck && settings.autoInstall })
     }
 
+    // MARK: Not Now
+
+    /// When each version was declined (UserDefaults, so it outlasts a restart).
+    private var declines: [String: Date] {
+        get { defaults.dictionary(forKey: Self.declinesKey) as? [String: Date] ?? [:] }
+        set { defaults.set(newValue.filter { isWithinHold($0.value) }, forKey: Self.declinesKey) }
+    }
+    private func isWithinHold(_ at: Date) -> Bool { now().timeIntervalSince(at) < Self.declineHold }
+    /// Whether the user said Not Now to `version` within the last day.
+    func isDeclined(_ version: AppVersion) -> Bool { declines[version.description].map(isWithinHold) ?? false }
+
+    // MARK: Status
+
     var statusText: String {
+        guard let leftover, Self.mayExist(leftover) else { return stateText }
+        return "\(stateText) · the previous version didn't go to the Trash and may still be at \(leftover)"
+    }
+
+    /// False only when nothing is certainly at `path`; a lookup that fails otherwise counts as there.
+    nonisolated static func mayExist(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 || errno != ENOENT
+    }
+
+    private var stateText: String {
         let version = current?.description ?? "?"
         let checked = lastChecked.map { " · checked \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
         switch state {
@@ -137,9 +194,11 @@ final class Updater {
         case .downloading(let v, let received, let total): return "Downloading \(v)… \(Self.amount(received, of: total))"
         case .installing(let v): return "Installing \(v)…"
         case .ready(let v):
-            if userAsked { return "Version \(v) installs once the current note is saved" }
-            return autoInstall() ? "Version \(v) installs after five idle minutes" : "Version \(v) is ready to install"
+            if !confirmed { return "Version \(v) is ready · waits for the next successful check, or install it now" }
+            if approval == v { return "Version \(v) installs once the current note is saved" }
+            return autoInstall() && !isDeclined(v) ? "Version \(v) installs after five idle minutes" : "Version \(v) is ready to install"
         case .failed(let why): return "Update failed: \(why)"
+        case .installed(let v): return "Version \(v) is installed · quit and reopen DayScribe to use it"
         }
     }
 
@@ -155,8 +214,6 @@ final class Updater {
     func start() {
         // No cleanup of earlier runs here: see UpdateInstaller.workPrefix.
         timer?.invalidate()
-        // Every minute: put a staged update in if the moment allows; resume a download
-        // held back by the connection; otherwise, is a daily check due?
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.tick() }
         }
@@ -167,34 +224,56 @@ final class Updater {
         }
     }
 
+    /// Every minute. A due check runs first, so a copy that has waited past a check can't go
+    /// in on stale information; then a waiting copy goes in if it may. A download held back by
+    /// the connection starts again with a fresh check once the connection allows.
     func tick() async {
-        guard !busy else { return }
+        guard !busy, installed == nil else { return }
+        if checkIsDue { await check(userInitiated: false) }
+        guard !busy, installed == nil else { return }
         if staged != nil {
-            await commitIfAllowed(userInitiated: false)
-        } else if waitingForNetwork, let release = pending, autoInstall() {
-            await install(release, userInitiated: false)
-        } else if autoCheck(), UpdateTiming.checkIsDue(last: lastChecked, now: Date()) {
+            await commitIfAllowed(click: false)
+        } else if waitingForNetwork, !network.isMeteredOrLowData, autoInstall() {
             await check(userInitiated: false)
         }
     }
 
-    /// The recording manager changed state. An install the user asked for goes in as
-    /// soon as the note in hand is saved, rather than at the next minute.
+    /// An automatic check is due: daily, or hourly while a waiting copy is unconfirmed.
+    private var checkIsDue: Bool {
+        let interval: TimeInterval = staged != nil && !confirmed ? Self.unconfirmedRetry : 24 * 3600
+        return autoCheck() && UpdateTiming.checkIsDue(last: lastChecked, now: now(), interval: interval)
+    }
+
+    /// The recording manager changed state. A held click goes in as soon as the note in
+    /// hand is saved, rather than at the next minute.
     func gateChanged() {
-        guard staged != nil, userAsked, !busy, gate.isIdle else { return }
-        Task { await commitIfAllowed(userInitiated: false) }
+        guard let s = staged, approval == s.version, confirmed, !busy, installed == nil, gate.isIdle else { return }
+        Task { await commitIfAllowed(click: false) }
     }
 
     // MARK: Check
 
+    /// Offers `release`. Holds `busy` while the window is up. Not Now withdraws any earlier
+    /// click and, for a day, holds back an automatic install of that version.
+    private func offer(_ release: ReleaseInfo) -> Bool {
+        busy = true
+        let yes = prompts.offer(release, current: current, metered: network.isMeteredOrLowData)
+        busy = false
+        if !yes {
+            approval = nil
+            declines[release.version.description] = now()
+        }
+        return yes
+    }
+
     /// "Check for Updates…" passes `userInitiated` and gets an answer either way.
+    ///
+    /// The feed is read even when a copy is already waiting: if the latest release is that
+    /// copy, it is offered again; if it is newer (superseded) or no longer the latest
+    /// (withdrawn), the waiting copy is removed and the latest release takes its place.
     func check(userInitiated: Bool) async {
-        if staged != nil {
-            // Already downloaded and verified: offer it rather than fetch again.
-            if userInitiated, !busy, let release = pending,
-               prompts.offer(release, current: current, metered: false) {
-                await commitIfAllowed(userInitiated: true)
-            }
+        if let installed {
+            if userInitiated { informRestart(installed) }
             return
         }
         guard !busy else {
@@ -209,66 +288,98 @@ final class Updater {
         }
         busy = true
         state = .checking
-        var offerNow: ReleaseInfo?
+        let release: ReleaseInfo
         do {
-            let release = try await backend.fetchRelease()
-            lastChecked = Date()
-            if let current, release.version > current {
-                pending = release
-                state = .available(release.version)
-                if userInitiated { offerNow = release }
-            } else {
-                pending = nil
-                state = .upToDate
-                if userInitiated {
-                    prompts.inform("DayScribe is up to date.",
-                                   "You have \(current?.description ?? "this version"), and there is no newer release.")
-                }
-            }
+            release = try await backend.fetchRelease()
+            lastChecked = now()
+            confirmed = true
         } catch {
-            if !userInitiated { lastChecked = Date() }  // don't retry a failing feed every minute
+            if !userInitiated { lastChecked = now() }  // don't retry a failing feed every minute
+            busy = false
+            // Nothing from an earlier check goes in by itself on the strength of a failed one.
+            confirmed = false
+            waitingForNetwork = false
             state = .failed(error.localizedDescription)
             if userInitiated { prompts.inform("Couldn't check for updates.", error.localizedDescription) }
+            return
         }
         busy = false
+        // A download held back by the connection was for an earlier answer; this one decides.
+        waitingForNetwork = false
 
-        if let release = offerNow {
-            if prompts.offer(release, current: current, metered: network.isMeteredOrLowData) {
-                await install(release, userInitiated: true)
+        if let s = staged {
+            if s.version == release.version {
+                pending = release
+                state = .ready(s.version)
+                if userInitiated, offer(release) { await commitIfAllowed(click: true) }
+                return
             }
-        } else if let release = pending, !userInitiated, autoInstall() {
-            // Download and verify now; the swap waits for its moment.
-            await install(release, userInitiated: false)
+            // Superseded or withdrawn: the waiting copy is ours to remove, and any go-ahead was for it.
+            await dropStaged()
         }
+
+        if let current, release.version > current {
+            pending = release
+            state = .available(release.version)
+            if userInitiated {
+                if offer(release) { await install(release, click: true) }
+            } else if autoInstall() {
+                // Download and verify now; the swap waits for its moment.
+                await install(release, click: false)
+            }
+        } else {
+            pending = nil
+            approval = nil
+            state = .upToDate
+            if userInitiated {
+                prompts.inform("DayScribe is up to date.",
+                               "You have \(current?.description ?? "this version"), and there is no newer release.")
+            }
+        }
+    }
+
+    private func dropStaged() async {
+        if let staged { await backend.discard(staged, committed: false) }
+        staged = nil
+        approval = nil
     }
 
     // MARK: Install
 
-    /// "Install … and Relaunch" from the menu.
-    func installPending() async {
-        if staged != nil { await commitIfAllowed(userInitiated: true); return }
+    /// "Install X and Relaunch" from the menu, where `shown` is the X on the item. If the
+    /// offer has changed since the menu was drawn, the current one is offered in a window
+    /// instead, so a click never installs a version the user didn't see.
+    func installPending(shown: AppVersion? = nil) async {
+        if let installed { informRestart(installed); return }
+        guard !busy else { return }
+        let offered = staged?.version ?? pending?.version
+        if let shown, shown != offered {
+            guard let release = pending, release.version == offered, offer(release) else { return }
+        }
+        if staged != nil { await commitIfAllowed(click: true); return }
         guard let pending else { return }
-        await install(pending, userInitiated: true)
+        await install(pending, click: true)
     }
 
-    /// Downloads, verifies and stages `release`, then commits it if allowed.
-    func install(_ release: ReleaseInfo, userInitiated: Bool) async {
-        guard !busy, staged == nil else { return }
-        if !userInitiated, network.isMeteredOrLowData {
+    /// Downloads, verifies and stages `release`, then commits it if allowed. `click` is the
+    /// user's own Install.
+    func install(_ release: ReleaseInfo, click: Bool) async {
+        guard !busy, staged == nil, installed == nil else { return }
+        if !click, network.isMeteredOrLowData {
             waitingForNetwork = true
             state = .available(release.version)
             return
         }
         busy = true
         waitingForNetwork = false
-        if userInitiated { showsProgress = true }
+        if click { showsProgress = true }
         let s: UpdateInstaller.Staged
         do {
             try backend.checkReplaceable()
             state = .downloading(release.version, received: 0, total: release.diskImageSize)
             let backend = self.backend, current = self.current, version = release.version
             let task = Task { @MainActor [weak self] in
-                try await backend.prepare(release, current: current, avoidMetered: !userInitiated) { received, total in
+                try await backend.prepare(release, current: current, avoidMetered: !click) { received, total in
                     Task { @MainActor in self?.progressed(version, received, total) }
                 }
             }
@@ -284,19 +395,19 @@ final class Updater {
                 state = .available(release.version)
                 return
             }
-            if (error as? UpdateInstaller.Failure) == .meteredNetwork, !userInitiated {
+            if (error as? UpdateInstaller.Failure) == .meteredNetwork, !click {
                 waitingForNetwork = true
                 state = .available(release.version)
                 return
             }
-            fail(error, userInitiated: userInitiated)
+            fail(error, userInitiated: click)
             return
         }
         staged = s
         state = .ready(s.version)
         busy = false
         showsProgress = false
-        await commitIfAllowed(userInitiated: userInitiated)
+        await commitIfAllowed(click: click)
     }
 
     private func progressed(_ version: AppVersion, _ received: Int64, _ total: Int64?) {
@@ -312,78 +423,106 @@ final class Updater {
         preparing?.cancel()
     }
 
+    /// Whether the staged `s` may go in now. Never while a note is in hand. A fresh click
+    /// needs nothing more; anything else (a held click, or an automatic install) needs the
+    /// last check to have confirmed this version, and either the user's click for it or
+    /// automatic installs, no Not Now within the day, and five idle minutes.
+    private func allowed(_ s: UpdateInstaller.Staged, fresh: Bool) -> Bool {
+        guard fresh || confirmed else { return false }
+        return UpdateTiming.mayInstall(idle: gate.isIdle, idleFor: gate.idleFor,
+                                       userAsked: fresh || approval == s.version,
+                                       autoInstall: autoInstall() && !isDeclined(s.version))
+    }
+
     /// Puts the staged update in, in this order:
     /// 1. a first look at the gate, so a busy minute costs nothing;
-    /// 2. the slow re-verification of the staged app;
-    /// 3. the final go-ahead on the main actor: idle (and, for an automatic install,
-    ///    automatic installs on and settled), and new recordings held off. Nothing slow
-    ///    comes after it;
-    /// 4. the exchange, then the relaunch.
-    /// If the final go-ahead refuses, the verified update stays staged for later.
-    func commitIfAllowed(userInitiated: Bool) async {
-        guard let s = staged, !busy else { return }
-        if userInitiated { userAsked = true }
-        func allowed() -> Bool {
-            UpdateTiming.mayInstall(idle: gate.isIdle, idleFor: gate.idleFor, userAsked: userAsked, autoInstall: autoInstall())
+    /// 2. the slow re-verification of the staged app, off the main actor;
+    /// 3. if a check fell due meanwhile (automatic or held), the check first, then all again;
+    /// 4. the final go-ahead on the main actor, and the hold on new recordings;
+    /// 5. the exchange (a stat of each side, then one system call), then the old copy to
+    ///    the Trash, then the relaunch.
+    /// If the final go-ahead refuses, the verified update stays staged for later. A click
+    /// that is refused counts as the user's go-ahead for later, for this version.
+    func commitIfAllowed(click: Bool) async {
+        guard let s = staged, !busy, installed == nil else { return }
+        if click {
+            approval = s.version
+            declines[s.version.description] = nil
         }
-        guard allowed() else {
+        guard allowed(s, fresh: click) else {
             state = .ready(s.version)
-            if userInitiated {
+            if click {
                 prompts.inform("DayScribe \(s.version) will install once the current note is saved.",
                                "Nothing is replaced while a note is being recorded, transcribed or written. DayScribe reopens by itself afterwards.")
             }
             return
         }
+        let asked = click || approval == s.version
         busy = true
         state = .installing(s.version)
+        let verified: UpdateInstaller.Verified
         do {
-            try await backend.reverify(s)
+            verified = try await backend.reverify(s)
         } catch {
             busy = false
-            backend.discard(s, committed: false)
-            staged = nil
-            fail(error, userInitiated: userAsked)
-            userAsked = false
+            await dropStaged()
+            fail(error, userInitiated: asked)
             return
         }
-        guard staged == s else { busy = false; return }  // discarded meanwhile (quitting)
-        guard allowed(), gate.holdForInstall() else {
+        guard staged == s else { busy = false; return }  // discarded meanwhile (quitting, superseded)
+        if !click, checkIsDue {
+            // The check fell due while this copy was being verified: check first, install after.
+            busy = false
+            state = .ready(s.version)
+            await check(userInitiated: false)
+            await commitIfAllowed(click: false)
+            return
+        }
+        guard allowed(s, fresh: click), gate.holdForInstall() else {
             busy = false
             state = .ready(s.version)
             return
         }
         do {
-            try backend.swap(s)
+            try backend.swap(s, verified: verified)
         } catch {
             gate.releaseHold()
             busy = false
-            backend.discard(s, committed: false)
-            staged = nil
-            fail(error, userInitiated: userAsked)
-            userAsked = false
+            await dropStaged()
+            fail(error, userInitiated: asked)
             return
         }
-        backend.discard(s, committed: true)
+        // The copy on disk is now the new version: nothing more is exchanged from here on.
+        installed = s.version
         staged = nil
+        pending = nil
+        approval = nil
+        state = .installed(s.version)
+        // What came out goes to the Trash; if it couldn't, say where it is (here and after the restart).
+        if case .left(let url, _) = await backend.discard(s, committed: true) { leftover = url.path }
+        busy = false
         NSLog("DayScribe: installed %@, relaunching", s.version.description)
         do {
             try backend.relaunch()
         } catch {
             // The new version is in place; this process is still the old one.
             gate.releaseHold()
-            busy = false
-            userAsked = false
-            pending = nil
-            state = .failed("Version \(s.version) is installed, but DayScribe couldn't reopen itself. Quit DayScribe and open it again.")
-            prompts.inform("DayScribe \(s.version) is installed.", "DayScribe couldn't reopen itself: quit it from the menu and open it again. (\(error.localizedDescription))")
+            informRestart(s.version, error)
         }
+    }
+
+    private func informRestart(_ version: AppVersion, _ error: Error? = nil) {
+        let why = error.map { " (\($0.localizedDescription))" } ?? ""
+        prompts.inform("DayScribe \(version) is installed.",
+                       "DayScribe couldn't reopen itself: quit it from the menu and open it again to use the new version.\(why)")
     }
 
     private func fail(_ error: Error, userInitiated: Bool) {
         state = .failed(error.localizedDescription)
         NSLog("DayScribe: update failed: %@", error.localizedDescription)
-        // An automatic install that can't happen stops trying until the next check.
+        // An install that can't happen stops trying until the next check.
         pending = nil
+        approval = nil
         if userInitiated { prompts.inform("The update wasn't installed.", error.localizedDescription) }
     }
 
@@ -395,7 +534,12 @@ final class Updater {
             preparing.cancel()
             _ = await preparing.result
         }
-        if let staged { backend.discard(staged, committed: false) }
+        await discardStaged()
+    }
+
+    /// Removes a staged update that never went in.
+    func discardStaged() async {
+        if let staged { await backend.discard(staged, committed: false) }
         staged = nil
     }
 
@@ -426,6 +570,8 @@ final class LiveUpdateBackend: UpdateBackend {
     private var installer = UpdateInstaller()
     private let feed: URL
     private let app = Bundle.main.bundleURL
+    /// The copy this process was started from, as it was at launch. Only this is ever replaced.
+    private let target = UpdateInstaller.Target.running()
 
     init(current: AppVersion?) {
         installer.userAgent = "DayScribe/\(current?.description ?? "unknown")"
@@ -452,24 +598,28 @@ final class LiveUpdateBackend: UpdateBackend {
 
     func prepare(_ release: ReleaseInfo, current: AppVersion?, avoidMetered: Bool,
                  progress: @escaping UpdateInstaller.Progress) async throws -> UpdateInstaller.Staged {
-        let installer = self.installer, app = self.app
+        guard let target else { throw UpdateInstaller.Failure.notTheRunningCopy }
+        let installer = self.installer
         return try await Self.cancellable {
-            try await installer.prepare(release, over: app, current: current, avoidMetered: avoidMetered, progress: progress)
+            try await installer.prepare(release, over: target, current: current, avoidMetered: avoidMetered, progress: progress)
         }
     }
 
-    func reverify(_ staged: UpdateInstaller.Staged) async throws {
+    func reverify(_ staged: UpdateInstaller.Staged) async throws -> UpdateInstaller.Verified {
         let installer = self.installer
-        try await Self.cancellable { try installer.reverify(staged) }
+        return try await Self.cancellable { try installer.reverify(staged) }
     }
 
-    func swap(_ staged: UpdateInstaller.Staged) throws { try installer.swap(staged) }
-
-    func discard(_ staged: UpdateInstaller.Staged, committed: Bool) {
-        UpdateInstaller.discard(staged, committed: committed)
+    func swap(_ staged: UpdateInstaller.Staged, verified: UpdateInstaller.Verified) throws {
+        try installer.swap(staged, verified: verified)
     }
 
-    func checkReplaceable() throws { try UpdateInstaller.checkReplaceable(app) }
+    func discard(_ staged: UpdateInstaller.Staged, committed: Bool) async -> UpdateInstaller.Cleanup {
+        let installer = self.installer
+        return await Task.detached { installer.discard(staged, committed: committed) }.value
+    }
+
+    func checkReplaceable() throws { try UpdateInstaller.checkTarget(target) }
     func relaunch() throws { try Updater.relaunch(app) }
 
     /// Runs `body` off the main actor, and passes a cancellation of the caller on to it.
@@ -489,6 +639,7 @@ final class AlertPrompts: UpdatePrompts {
         a.runModal()
     }
 
+    /// Install and Relaunch answers true; Not Now and Release Notes answer false.
     func offer(_ release: ReleaseInfo, current: AppVersion?, metered: Bool) -> Bool {
         let a = NSAlert()
         a.messageText = "DayScribe \(release.version) is available."
@@ -496,7 +647,7 @@ final class AlertPrompts: UpdatePrompts {
         let connection = metered ? " You're on a metered or Low Data Mode connection." : ""
         a.informativeText = "You have \(current?.description ?? "an older version").\(size)\(connection)"
             + " Installing replaces this copy and reopens DayScribe, once no note is being recorded or transcribed."
-            + " Your notes and recordings stay where they are, and transcription stays on this Mac."
+            + " The previous version goes to the Trash. Your notes and recordings stay where they are, and transcription stays on this Mac."
         a.addButton(withTitle: "Install and Relaunch")
         a.addButton(withTitle: "Not Now")
         a.addButton(withTitle: "Release Notes")

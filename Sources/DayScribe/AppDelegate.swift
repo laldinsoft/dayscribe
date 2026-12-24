@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updater.onChange = { [weak self] in self?.refreshUpdates() }
         progressWindow.onCancel = { [weak updater] in updater?.cancelDownload() }
         menu.onCheckForUpdates = { [weak updater] in Task { await updater?.check(userInitiated: true) } }
-        menu.onInstallUpdate = { [weak updater] in Task { await updater?.installPending() } }
+        menu.onInstallUpdate = { [weak updater] shown in Task { await updater?.installPending(shown: shown) } }
         menu.onToggleAutoCheck = { [weak self] in
             guard let self else { return }
             self.updateSettings.autoCheck.toggle()

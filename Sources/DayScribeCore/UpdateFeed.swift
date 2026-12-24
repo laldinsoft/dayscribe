@@ -180,7 +180,8 @@ public enum UpdateSpace {
     public static let headroom: Int64 = 1_000_000_000   // "1 GB", as Finder counts
 
     /// The unpacked app is a little larger than its compressed image: 0.3.0's image is
-    /// 450 MB and its app 502 MB. Half again is a safe estimate before the image is open.
+    /// 450 MB and its app takes 493 MB on disk. Half again is a safe estimate before the
+    /// image is open.
     public static func unpackedEstimate(imageBytes: Int64) -> Int64 { imageBytes + imageBytes / 2 }
 
     /// The bytes still missing (0 when there is room). `appFree` is nil when the app's

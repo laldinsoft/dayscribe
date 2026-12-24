@@ -8,6 +8,16 @@
   if it matches the release's checksum and is signed by Laldinsoft, notarized
   by Apple, accepted by Gatekeeper and has DayScribe's bundle id. It then
   replaces the app in one step, wherever it is kept, and reopens.
+- The previous version (about 500 MB) goes to the Trash, never deleted. If the
+  Trash refuses it, the Updates submenu says where it was left. Only the copy
+  that is running is replaced: if it was moved, replaced or updated by hand
+  since launch, nothing is installed.
+- A waiting version is checked against the feed again before it goes in by
+  itself, so a withdrawn or replaced release never goes in. After a failed
+  check it waits for one that succeeds, retried hourly. Not Now holds a version
+  back for a day, across restarts; Install X.Y.Z in the menu installs exactly
+  that version; after one update, nothing more is installed until DayScribe
+  reopens.
 - Never while a note is in hand: nothing is replaced while recording,
   transcribing or writing a note, or while a recording waits in `Pending/`.
   New recordings are held off from the moment the swap is decided until the
@@ -17,8 +27,9 @@
   Automatic downloads skip metered and Low Data Mode connections. A download
   you start shows its progress, with Cancel.
 - The menu's **Updates** submenu turns off automatic checking or automatic
-  installing. These two switches and the time of the last check are the app's
-  only preferences.
+  installing. The app's only preferences are these two switches, the time of
+  the last check, versions declined with Not Now in the last day, and where a
+  previous version was left if the Trash refused it.
 - Transcription is still entirely local. The README, `SECURITY.md` and
   `CONTRIBUTING.md` now say what goes online (the update check and download
   only), what doesn't, and how to turn it off. Copies of 0.4.0 and earlier have

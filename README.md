@@ -30,9 +30,13 @@ The download is signed by Laldinsoft Ltd and notarized by Apple, so it opens nor
 
 DayScribe updates itself. At launch and once a day it reads this repository's latest release on GitHub. When there is a newer version it downloads it (about 430 MB, because the speech model is inside the app) and checks it: the download must match the release's checksum, and the app inside must be signed by Laldinsoft, notarized by Apple and carry DayScribe's own identifier. Only then does it replace the app in one step, wherever you keep it, and reopen. Your notes and recordings stay where they are.
 
-It never replaces itself while you are recording, while a note is being transcribed or written, or while a recording is still in its `Pending` folder (see [Audio and recovery](#audio-and-recovery)): the new version waits until DayScribe is idle. An automatic install also waits until DayScribe has had nothing to do for five minutes. Automatic downloads skip metered and Low Data Mode connections and start again on another connection. There must be room on the disk for the download and the new app, with 1 GB to spare.
+The previous version is moved to the Trash, never deleted, so it is still there if you need it. It is about 500 MB, again because of the speech model, and it stays on the disk until you empty the Trash. If the Trash refuses it, the **Updates** submenu says where it was left.
 
-**Check for Updates…** in the menu checks at once and shows the download's progress, with a Cancel button. The menu's **Updates** submenu turns off automatic checking, or only automatic installing; with installing off, a downloaded version waits in the menu as **Install X.Y.Z and Relaunch**.
+It never replaces itself while you are recording, while a note is being transcribed or written, or while a recording is still in its `Pending` folder (see [Audio and recovery](#audio-and-recovery)): the new version waits until DayScribe is idle. An automatic install also waits until DayScribe has had nothing to do for five minutes. Automatic downloads skip metered and Low Data Mode connections and start again on another connection. There must be room on the disk for the download and the new app, with 1 GB to spare; moving the old copy to the Trash frees nothing.
+
+Before a waiting version goes in by itself, DayScribe checks the release again, so a release that was withdrawn or replaced in the meantime never goes in. If that check fails, it waits for one that succeeds and tries again every hour.
+
+**Check for Updates…** in the menu checks at once and shows the download's progress, with a Cancel button. **Not Now** keeps that version from installing by itself for a day, even if DayScribe restarts. The menu's **Updates** submenu turns off automatic checking, or only automatic installing; with installing off, a downloaded version waits in the menu as **Install X.Y.Z and Relaunch**, which installs exactly the version it names.
 
 What goes online is only the update check and the download: HTTPS requests to `api.github.com` and GitHub's download servers. They carry DayScribe's version number in the User-Agent header and nothing about you, your notes or your recordings, so GitHub sees what it sees in any ordinary web request, such as your IP address. Transcription stays on your Mac. With **Updates ▸ Check Automatically** turned off, DayScribe goes online only when you choose **Check for Updates…**.
 
@@ -154,7 +158,7 @@ The failure folder is the explicit exception to audio deletion. Review and remov
 dist/DayScribe.app/Contents/MacOS/DayScribe --transcribe /path/to/recovered.wav
 ```
 
-`instance.lock` in Application Support prevents two copies running at once; it contains no notes or history. The app keeps no database, transcript cache, telemetry, analytics, or persistent application log. Its only preferences are the two update switches and the time of the last update check, in `~/Library/Preferences/com.laldinsoft.dayscribe.plist`.
+`instance.lock` in Application Support prevents two copies running at once; it contains no notes or history. The app keeps no database, transcript cache, telemetry, analytics, or persistent application log. Its only preferences are about updates: the two switches, the time of the last check, versions declined with **Not Now** in the last day, and where a previous version was left if the Trash refused it. They are in `~/Library/Preferences/com.laldinsoft.dayscribe.plist`.
 
 ## Local transcription and privacy
 

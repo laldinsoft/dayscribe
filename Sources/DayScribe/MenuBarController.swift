@@ -1,4 +1,5 @@
 import AppKit
+import DayScribeCore
 
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
@@ -23,7 +24,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     var onToggleLogin: (() -> Void)?
     var onOpenMenu: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
-    var onInstallUpdate: (() -> Void)?
+    /// Called with the version the item showed when it was chosen.
+    var onInstallUpdate: ((AppVersion?) -> Void)?
     var onToggleAutoCheck: (() -> Void)?
     var onToggleAutoInstall: (() -> Void)?
 
@@ -64,7 +66,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         checkUpdates.toolTip = "\(Self.onlineNote) \(Self.localNote)"
         menu.addItem(checkUpdates)
         installUpdate.target = self
-        installUpdate.action = #selector(installUpdateClicked)
+        installUpdate.action = #selector(installUpdateClicked(_:))
         installUpdate.isHidden = true
         menu.addItem(installUpdate)
         let sub = NSMenu()
@@ -133,6 +135,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.autoCheck.state = autoCheck ? .on : .off
         self.autoInstall.state = autoCheck && autoInstall ? .on : .off
         self.autoInstall.isEnabled = autoCheck
+        installUpdate.representedObject = installable
         if let installable {
             installUpdate.title = "Install \(installable) and Relaunch"
             installUpdate.isHidden = false
@@ -149,7 +152,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func quitApp() { onQuit?() }
     @objc private func toggleLogin() { onToggleLogin?() }
     @objc private func checkForUpdates() { onCheckForUpdates?() }
-    @objc private func installUpdateClicked() { onInstallUpdate?() }
+    @objc private func installUpdateClicked(_ sender: NSMenuItem) {
+        onInstallUpdate?((sender.representedObject as? String).flatMap(AppVersion.init))
+    }
     @objc private func toggleAutoCheck() { onToggleAutoCheck?() }
     @objc private func toggleAutoInstall() { onToggleAutoInstall?() }
 }

@@ -8,8 +8,12 @@ import Security
 /// - `prepare` checks free space, streams the disk image to disk, checks it, and stages
 ///   the new app beside nothing the user has. It can take as long as it likes, can be
 ///   cancelled, and leaves the installed app untouched.
-/// - `commit` re-checks the staged app and exchanges it with the installed one in a
-///   single atomic rename. If the volume can't do that, it refuses and changes nothing.
+/// - `reverify` re-checks the staged app (slow, off the main actor) and `swap` exchanges it
+///   with the installed one in a single atomic rename: only the folder that was verified,
+///   only over the copy this process was started from. If the volume can't do that, it
+///   refuses and changes nothing.
+/// - `discard` then moves what came out of the exchange (the old copy, about 500 MB) to
+///   the Trash. Nothing that could be the user's is ever deleted.
 ///
 /// What must hold before anything is installed:
 /// - the disk image matches the published SHA-256 and is signed by our team;
@@ -62,6 +66,9 @@ struct UpdateInstaller: Sendable {
         case notNewer(String)
         case swapUnsupported(String)
         case replaceFailed(String)
+        case notTheRunningCopy
+        case targetChanged(String)
+        case newerInPlace(String)
 
         var errorDescription: String? {
             switch self {
@@ -88,7 +95,55 @@ struct UpdateInstaller: Sendable {
             case .swapUnsupported(let folder):
                 return "The disk holding \(folder) can't swap apps in one step, so DayScribe left this copy as it was. Download the new version from GitHub and replace the app by hand."
             case .replaceFailed(let why): return "The new version couldn't be put in place, so this copy was left as it was: \(why)"
+            case .notTheRunningCopy:
+                return "The DayScribe app on disk isn't the one that is running, so it wasn't updated. Quit DayScribe and open it again, or download the new version from GitHub and replace the app by hand."
+            case .targetChanged(let p):
+                return "The DayScribe app at \(p) was moved or replaced after DayScribe started, so it was left as it is. Quit DayScribe and open it again, or download the new version from GitHub and replace the app by hand."
+            case .newerInPlace(let v):
+                return "DayScribe \(v) is already in place, so nothing was installed. Quit DayScribe and open it again to use it."
             }
+        }
+    }
+
+    /// The copy an update replaces: the bundle this process was started from, as it was at
+    /// launch. A cheap check, not a fingerprint: nothing is ever deleted on the strength of
+    /// it (whatever comes out of the exchange goes to the Trash), so it only has to catch a
+    /// copy that was moved, replaced or updated by hand since launch.
+    struct Target: Sendable, Equatable {
+        let url: URL
+        /// Volume and inode of the bundle directory.
+        let device: UInt64
+        let inode: UInt64
+        /// The version this process is running.
+        let version: AppVersion
+
+        /// The bundle at `url`, if it is a directory with our bundle id and `version`.
+        static func capture(_ url: URL, version: AppVersion?) -> Target? {
+            guard let version, let found = Found.at(url), found.bundleID == UpdateInstaller.bundleID,
+                  found.version == version else { return nil }
+            return Target(url: url, device: found.device, inode: found.inode, version: version)
+        }
+
+        /// The running app's own bundle.
+        static func running(_ bundle: Bundle = .main) -> Target? {
+            capture(bundle.bundleURL, version: AppVersion(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+        }
+    }
+
+    /// What is at a path now: a stat and the Info.plist, nothing more.
+    struct Found {
+        let device: UInt64
+        let inode: UInt64
+        let bundleID: String?
+        let version: AppVersion?
+
+        static func at(_ url: URL) -> Found? {
+            var st = stat()
+            guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+            return Found(device: UInt64(bitPattern: Int64(st.st_dev)), inode: UInt64(st.st_ino),
+                         bundleID: info?["CFBundleIdentifier"] as? String,
+                         version: (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init))
         }
     }
 
@@ -97,10 +152,34 @@ struct UpdateInstaller: Sendable {
         let version: AppVersion
         /// The verified app, on the installed app's own volume.
         let app: URL
-        /// The folder holding it, removed by `discard`.
+        /// The private folder holding it, made by `prepare`.
         let folder: URL
-        let installed: URL
+        /// The copy it replaces.
+        let target: Target
         let current: AppVersion?
+
+        var installed: URL { target.url }
+    }
+
+    /// The staged folder as verified: its volume and inode.
+    struct Verified: Sendable, Equatable {
+        let device: UInt64
+        let inode: UInt64
+
+        /// Nil unless `url` is a directory (not a link).
+        static func of(_ url: URL) -> Verified? {
+            Found.at(url).map { Verified(device: $0.device, inode: $0.inode) }
+        }
+    }
+
+    /// What `discard` did.
+    enum Cleanup: Equatable, Sendable {
+        /// The staging folder is gone (nothing had been exchanged).
+        case removed
+        /// What came out of the exchange is in the Trash, at this path if macOS said.
+        case trashed(URL?)
+        /// Something couldn't be moved or removed and is still at this path.
+        case left(URL, String)
     }
 
     var appRequirement = Self.appRequirement()
@@ -124,11 +203,31 @@ struct UpdateInstaller: Sendable {
     var exchange: @Sendable (String, String) -> Int32 = { a, b in
         renamex_np(a, b, UInt32(RENAME_SWAP)) == 0 ? 0 : errno
     }
+    /// Moves an item to the user's Trash; tests replace it with a folder of their own.
+    var trash: @Sendable (URL) throws -> URL? = { url in
+        var out: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &out)
+        return out as URL?
+    }
 
     /// Bytes received so far and the total, when known.
     typealias Progress = @Sendable (Int64, Int64?) -> Void
 
     // MARK: Steps
+
+    /// The copy at the target's path must still be the one that is running: the same
+    /// directory (volume and inode), our bundle id and the version we run. A stat and a plist
+    /// read, so it is quick enough to run straight before the exchange.
+    static func checkTarget(_ target: Target?) throws {
+        guard let target else { throw Failure.notTheRunningCopy }
+        guard let now = Found.at(target.url) else { throw Failure.targetChanged(target.url.path) }
+        if let v = now.version, v > target.version, now.bundleID == bundleID {
+            throw Failure.newerInPlace(v.description)
+        }
+        guard now.device == target.device, now.inode == target.inode, now.bundleID == bundleID,
+              now.version == target.version else { throw Failure.targetChanged(target.url.path) }
+        try checkReplaceable(target.url)
+    }
 
     /// Fails early, before any download, when the running copy can't be replaced.
     static func checkReplaceable(_ app: URL) throws {
@@ -242,11 +341,16 @@ struct UpdateInstaller: Sendable {
 
     /// Space check, download, check and stage. The installed app is not touched. On
     /// failure or cancellation nothing is left behind; on success the caller must
-    /// `commit` or `discard` the result. `avoidMetered` (automatic downloads) refuses
+    /// `swap` or `discard` the result. `avoidMetered` (automatic downloads) refuses
     /// a metered or Low Data Mode connection, even one that appears mid-download.
-    func prepare(_ release: ReleaseInfo, over installed: URL, current: AppVersion?, avoidMetered: Bool = false,
+    ///
+    /// The space check needs no allowance for the old copy: it is already on the disk, and
+    /// moving it to the Trash on the same disk neither frees nor takes space.
+    func prepare(_ release: ReleaseInfo, over target: Target, current: AppVersion?, avoidMetered: Bool = false,
                  progress: @escaping Progress = { _, _ in }) async throws -> Staged {
         if let current, !(release.version > current) { throw Failure.notNewer(release.version.description) }
+        try Self.checkTarget(target)
+        let installed = target.url
         try checkSpace(imageBytes: release.diskImageSize ?? UpdateLimits.assumedDiskImageBytes, installed: installed)
         let fm = FileManager.default
         let work = downloadFolder.appendingPathComponent("\(Self.workPrefix)\(UUID().uuidString)", isDirectory: true)
@@ -266,31 +370,38 @@ struct UpdateInstaller: Sendable {
             let app = try extractApp(from: dmg, into: folder)
             try Task.checkCancellation()
             try verify(app: app, announced: release.version, current: current)
-            return Staged(version: release.version, app: app, folder: folder, installed: installed, current: current)
+            return Staged(version: release.version, app: app, folder: folder, target: target, current: current)
         } catch {
-            try? fm.removeItem(at: folder)
+            do { try fm.removeItem(at: folder) } catch {
+                NSLog("DayScribe: couldn't remove the update's staging folder %@: %@", folder.path, error.localizedDescription)
+            }
             throw error
         }
     }
 
     /// Checks the staged app again: time has passed since `prepare`. This takes a few
     /// seconds (the whole bundle, the speech model included, is hashed, and `spctl`
-    /// runs), so it comes *before* the final go-ahead, and `swap` after it does nothing
-    /// but the exchange.
-    func reverify(_ staged: Staged) throws {
+    /// runs), so it runs off the main actor *before* the final go-ahead, and `swap` after
+    /// it does nothing slow. Returns the staged folder's volume and inode, the same before
+    /// and after the check, so `swap` can refuse any other folder.
+    func reverify(_ staged: Staged) throws -> Verified {
+        guard let before = Verified.of(staged.app) else { throw Failure.untrustedApp("the staged copy is missing") }
         try verify(app: staged.app, announced: staged.version, current: staged.current)
+        guard Verified.of(staged.app) == before else { throw Failure.untrustedApp("the staged copy changed") }
+        return before
     }
 
     /// Re-verify, then swap, with no gate in between. Only tests use it.
     func commit(_ staged: Staged) throws {
-        try reverify(staged)
-        try swap(staged)
+        try swap(staged, verified: try reverify(staged))
     }
 
-    /// Exchanges the staged app with the installed one in a single rename. Quick: one
-    /// `access` check and one system call.
-    func swap(_ staged: Staged) throws {
-        try Self.checkReplaceable(staged.installed)
+    /// Exchanges the staged app with the installed one in a single rename. Quick: the staged
+    /// folder must still be the one `reverify` checked (a stat), the target passes the cheap
+    /// check (a stat and a plist read), then one system call. Anything else is refused untouched.
+    func swap(_ staged: Staged, verified: Verified) throws {
+        guard Verified.of(staged.app) == verified else { throw Failure.untrustedApp("the staged copy changed") }
+        try Self.checkTarget(staged.target)
         let status = exchange(staged.app.path, staged.installed.path)
         guard status == 0 else {
             // A failed exchange moved nothing: the installed app is where it was.
@@ -301,15 +412,37 @@ struct UpdateInstaller: Sendable {
         }
     }
 
-    /// Removes the staging folder. After a successful commit it holds the old copy; it is
-    /// only removed once the new app is confirmed in place, so nothing that could be the
-    /// only copy is ever deleted.
-    static func discard(_ staged: Staged, committed: Bool) {
-        if committed {
-            let info = NSDictionary(contentsOf: staged.installed.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
-            guard (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init) == staged.version else { return }
+    /// Cleans up after an update:
+    /// - after a successful exchange, whatever came out of it (normally the old copy, about
+    ///   500 MB with its speech model) goes to the Trash, never deleted, then the emptied
+    ///   staging folder is removed. If the Trash refuses, or the item can't be looked up, it
+    ///   stays where it is and `.left` says where;
+    /// - otherwise nothing was exchanged: the staging folder is ours (`prepare` made it in
+    ///   the system's item-replacement directory) and is removed whole. A failure is `.left`.
+    @discardableResult
+    func discard(_ staged: Staged, committed: Bool) -> Cleanup {
+        let fm = FileManager.default
+        guard committed else {
+            do { try fm.removeItem(at: staged.folder); return .removed } catch {
+                NSLog("DayScribe: couldn't remove the update's staging folder %@: %@", staged.folder.path, error.localizedDescription)
+                return .left(staged.folder, error.localizedDescription)
+            }
         }
-        try? FileManager.default.removeItem(at: staged.folder)
+        var outcome = Cleanup.removed
+        var st = stat()
+        if lstat(staged.app.path, &st) == 0 {
+            do { outcome = .trashed(try trash(staged.app)) } catch {
+                NSLog("DayScribe: the previous copy is still at %@: %@", staged.app.path, error.localizedDescription)
+                return .left(staged.app, error.localizedDescription)
+            }
+        } else if errno != ENOENT {
+            // Can't tell whether it is there: keep the path rather than call it clean.
+            let why = String(cString: strerror(errno))
+            NSLog("DayScribe: the previous copy may still be at %@: %@", staged.app.path, why)
+            return .left(staged.app, why)
+        }
+        rmdir(staged.folder.path)  // only if empty
+        return outcome
     }
 
     /// The prefix of the download folders `prepare` makes in the temporary directory.
